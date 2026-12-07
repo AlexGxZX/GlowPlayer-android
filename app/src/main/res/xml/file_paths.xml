@@ -2,4 +2,6 @@
 <paths>
     <!-- Только временная папка для отправки файлов (журнал ошибок). -->
     <cache-path name="share" path="share/" />
+    <!-- 1.14.1: скачанный APK обновления для установщика Android. -->
+    <cache-path name="updates" path="updates/" />
 </paths>

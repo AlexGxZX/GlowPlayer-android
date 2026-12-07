@@ -1528,8 +1528,15 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
                     }
                     val code = c.responseCode
                     if (code == 404) { error = "Репозиторий $repo не найден"; return@runCatching null }
-                    if (code == 403 || code == 429) { error = "GitHub временно ограничил проверки, попробуй позже"; return@runCatching null }
-                    if (code !in 200..299) { error = "GitHub ответил $code"; return@runCatching null }
+                    if (code == 403 || code == 429 || code !in 200..299) {
+                        // 1.14: лимит API (60 запросов в час на IP, мобильный NAT и VPN делят его с чужими) —
+                        // молча идём запасным путём через страницу релизов, без API.
+                        c.disconnect()
+                        com.glow.player.data.Diag.log("update", "API $code — запасной путь releases.atom")
+                        val fb = runCatching { updateFromAtom(repo) }.onFailure { com.glow.player.data.Diag.log("update", "atom: ${it.message}") }.getOrNull()
+                        if (fb == null) error = if (code == 403 || code == 429) "GitHub временно ограничил проверки, попробуй позже" else "GitHub ответил $code"
+                        return@runCatching fb
+                    }
                     val text = c.inputStream.bufferedReader().use { it.readText() }
                     c.disconnect()
                     val arr = org.json.JSONArray(text)
@@ -1559,6 +1566,43 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * 1.14: запасная проверка без API — лента github.com/<repo>/releases.atom (лимит API на неё не действует).
+     * Черновиков в ленте нет. APK — по имени, которое даёт сборка на GitHub: releases/download/<тег>/Glow-X.Y.Z.apk.
+     */
+    private fun updateFromAtom(repo: String): UpdateInfo? {
+        val c = (java.net.URL("https://github.com/$repo/releases.atom").openConnection() as java.net.HttpURLConnection).apply {
+            connectTimeout = 8000; readTimeout = 10000
+            setRequestProperty("User-Agent", "Glow/$appVersion")
+        }
+        if (c.responseCode !in 200..299) { c.disconnect(); return null }
+        val xml = c.inputStream.bufferedReader().use { it.readText() }
+        c.disconnect()
+        val releases = Regex("<entry>([\\s\\S]*?)</entry>").findAll(xml).mapNotNull { m ->
+            val e = m.groupValues[1]
+            val page = Regex("<link[^>]*href=\"([^\"]+)\"").find(e)?.groupValues?.get(1) ?: return@mapNotNull null
+            val tag = page.substringAfter("/releases/tag/", "").substringBefore('?').ifBlank { return@mapNotNull null }
+            val version = java.net.URLDecoder.decode(tag, "UTF-8").trim().removePrefix("v").removePrefix("V")
+            if (version.isBlank() || !version.first().isDigit()) return@mapNotNull null
+            val html = Regex("<content[^>]*>([\\s\\S]*?)</content>").find(e)?.groupValues?.get(1).orEmpty()
+            Triple(version, page, atomText(html)) to tag
+        }.toList().sortedWith { a, b -> if (newer(a.first.first, b.first.first)) -1 else if (newer(b.first.first, a.first.first)) 1 else 0 }
+        if (releases.isEmpty()) return null
+        val (top, tag) = releases.first()
+        val apk = "https://github.com/$repo/releases/download/$tag/Glow-${top.first}.apk"
+        val entries = releases.filter { newer(it.first.first, appVersion) }.map { it.first.first to it.first.third.ifBlank { "Без описания" } }
+        return UpdateInfo(top.first, top.third, top.second, apk, entries)
+    }
+
+    /** Текст из HTML ленты: заголовки → «## », пункты → «- », остальные теги убираются. */
+    private fun atomText(escaped: String): String {
+        fun unescape(x: String) = x.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
+        var h = unescape(escaped)
+        h = h.replace(Regex("<h[1-6][^>]*>"), "\n## ").replace(Regex("<li[^>]*>"), "\n- ")
+            .replace(Regex("<br\\s*/?>|</p>|</h[1-6]>|</li>"), "\n").replace(Regex("<[^>]+>"), "")
+        return unescape(h).lines().map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n")
+    }
+
     private fun newer(remote: String, local: String): Boolean {
         val r = remote.split('.', '-').map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
         val l = local.split('.', '-').map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
@@ -1568,6 +1612,89 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
             if (a != b) return a > b
         }
         return false
+    }
+
+    // 1.14.1: APK качается внутри Glow, затем открывается системный установщик.
+    /** null — не качаем; 0..1 — доля; -1 — размер неизвестен. */
+    private val _apkProgress = MutableStateFlow<Float?>(null)
+    val apkProgress: StateFlow<Float?> = _apkProgress
+    /** Скачанный APK, который ждёт установки (например, пока пользователь даёт разрешение). */
+    private val _apkReady = MutableStateFlow<java.io.File?>(null)
+    val apkReady: StateFlow<java.io.File?> = _apkReady
+    private var apkJob: kotlinx.coroutines.Job? = null
+
+    fun downloadUpdate() {
+        val u = _update.value ?: return
+        _apkReady.value?.takeIf { it.exists() && it.name == "Glow-${u.version}.apk" }?.let { installApk(it); return }
+        val url = u.apk ?: run { openUpdate(); return }
+        if (apkJob?.isActive == true) return
+        apkJob = viewModelScope.launch {
+            _apkProgress.value = 0f
+            val file = withContext(Dispatchers.IO) {
+                runCatching {
+                    val dir = java.io.File(app.cacheDir, "updates").apply { mkdirs(); listFiles()?.forEach { it.delete() } }
+                    val out = java.io.File(dir, "Glow-${u.version}.apk")
+                    val c = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+                        connectTimeout = 10000; readTimeout = 20000; instanceFollowRedirects = true
+                        setRequestProperty("User-Agent", "Glow/$appVersion")
+                    }
+                    if (c.responseCode !in 200..299) error("HTTP ${c.responseCode}")
+                    val total = c.contentLengthLong
+                    var done = 0L
+                    var shown = -1
+                    c.inputStream.use { inp ->
+                        out.outputStream().use { o ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                val n = inp.read(buf)
+                                if (n < 0) break
+                                o.write(buf, 0, n)
+                                done += n
+                                if (total > 0) {
+                                    val pct = (done * 100 / total).toInt()
+                                    if (pct != shown) { shown = pct; _apkProgress.value = pct / 100f }
+                                } else _apkProgress.value = -1f
+                            }
+                        }
+                    }
+                    c.disconnect()
+                    if (total > 0 && done != total) error("оборвалось на $done из $total")
+                    out
+                }.onFailure { com.glow.player.data.Diag.log("update", "APK: ${it.message}") }.getOrNull()
+            }
+            _apkProgress.value = null
+            if (file == null) {
+                _messages.tryEmit("Не получилось скачать обновление — открываю страницу релиза")
+                runCatching { app.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(u.page)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                return@launch
+            }
+            _apkReady.value = file
+            installApk(file)
+        }
+    }
+
+    private fun installApk(file: java.io.File) {
+        if (android.os.Build.VERSION.SDK_INT >= 26 && !app.packageManager.canRequestPackageInstalls()) {
+            _messages.tryEmit("Разреши Glow устанавливать обновления, вернись и нажми «Установить»")
+            runCatching {
+                app.startActivity(
+                    android.content.Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${app.packageName}"))
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+            return
+        }
+        runCatching {
+            val uri = androidx.core.content.FileProvider.getUriForFile(app, "${app.packageName}.files", file)
+            app.startActivity(
+                android.content.Intent(android.content.Intent.ACTION_VIEW)
+                    .setDataAndType(uri, "application/vnd.android.package-archive")
+                    .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }.onFailure {
+            com.glow.player.data.Diag.log("update", "установщик: ${it.message}")
+            _messages.tryEmit("Не получилось открыть установщик")
+        }
     }
 
     fun openUpdate() {

@@ -329,6 +329,8 @@ fun UpdatePanel(vm: com.glow.player.MainViewModel) {
     val t = ui.t
     val update by vm.update.collectAsStateWithLifecycle()
     val dismissed by vm.updateDismissed.collectAsStateWithLifecycle()
+    val progress by vm.apkProgress.collectAsStateWithLifecycle()
+    val ready by vm.apkReady.collectAsStateWithLifecycle()
     val u = update
     BottomPanel(visible = u != null && !dismissed, onDismiss = vm::dismissUpdate) {
         if (u == null) return@BottomPanel
@@ -346,9 +348,21 @@ fun UpdatePanel(vm: com.glow.player.MainViewModel) {
             Spacer(Modifier.height(14.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 BigButton("Позже", Icons.Rounded.Close, primary = false, modifier = Modifier.weight(1f)) { vm.dismissUpdate() }
-                BigButton(if (u.apk != null) "Скачать" else "Открыть", Icons.Rounded.Download, primary = true, modifier = Modifier.weight(1f)) {
-                    vm.dismissUpdate(); vm.openUpdate()
+                // 1.14.1: качаем внутри Glow и открываем установщик Android.
+                val label = when {
+                    u.apk == null -> "Открыть"
+                    progress != null -> if (progress!! < 0f) "Скачиваю…" else "Скачано ${(progress!! * 100).toInt()}%"
+                    ready?.name == "Glow-${u.version}.apk" -> "Установить"
+                    else -> "Скачать"
                 }
+                BigButton(label, Icons.Rounded.Download, primary = true, modifier = Modifier.weight(1f)) {
+                    if (u.apk == null) { vm.dismissUpdate(); vm.openUpdate() } else if (progress == null) vm.downloadUpdate()
+                }
+            }
+            if (progress != null) {
+                Spacer(Modifier.height(10.dp))
+                if (progress!! < 0f) androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = ui.accent)
+                else androidx.compose.material3.LinearProgressIndicator(progress = { progress!! }, modifier = Modifier.fillMaxWidth(), color = ui.accent)
             }
             if (u.apk == null) Text("К этому выпуску не приложен APK — откроется страница релиза.", color = t.muted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
             Spacer(Modifier.height(8.dp))
