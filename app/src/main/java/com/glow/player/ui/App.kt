@@ -102,6 +102,8 @@ sealed interface Route {
     data object SyncR : Route
     /** 1.10: экран альбома, исполнителя, жанра или папки (ключ как у групп медиатеки). */
     data class GroupR(val key: String) : Route
+    /** 1.13: аудиоредактор трека. */
+    data class AudioEdit(val trackId: Long) : Route
 }
 
 @Composable
@@ -506,6 +508,7 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
             setAsSound = vm::setAsSound,
             share = vm::shareTrack,
             deleteTracks = { deleteRequest = it },
+            openEditor = { t -> if (stack.last() != Route.AudioEdit(t.id)) stack.add(Route.AudioEdit(t.id)) },
         )
     }
 
@@ -841,6 +844,7 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
                                 onTrackMenu = { menu = it },
                                 onOpenPlayer = { go(Route.Player) },
                             )
+                            is Route.AudioEdit -> AudioEditorScreen(vm, r.trackId, ::back)
                             Route.SmartList -> SmartListScreen(
                                 vm = vm, onBack = ::back,
                                 onOpen = { go(Route.CustomSmartR(it)) },

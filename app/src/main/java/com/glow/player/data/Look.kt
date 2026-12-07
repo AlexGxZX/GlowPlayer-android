@@ -129,6 +129,8 @@ data class Look(
     val visSens: Float = 1f,
     val visSmooth: Float = 0.6f,
     val visCover: Boolean = true,
+    /** 1.13: синхронизация с ПК сама, без открытия экрана. */
+    val autoSync: Boolean = true,
 ) {
     val visibleBlocks: List<PlayerBlock>
         get() = blocks.filterNot { it.startsWith("-") }.mapNotNull { runCatching { PlayerBlock.valueOf(it) }.getOrNull() }
@@ -148,7 +150,7 @@ data class Look(
         put("bp", bitPerfect); put("repo", updateRepo); put("upd", lastUpdateCheck)
         put("cvs", coverScheme); put("dep", depth); put("aa", albumAnim.name)
         put("csz", coverSize); put("tc", titleCenter)
-        put("vmd", visMode.name); put("vpl", visPalette.name); put("vse", visSens.toDouble()); put("vsm", visSmooth.toDouble()); put("vco", visCover)
+        put("vmd", visMode.name); put("vpl", visPalette.name); put("vse", visSens.toDouble()); put("vsm", visSmooth.toDouble()); put("vco", visCover); put("asy", autoSync)
         put("pp", JSONArray().apply { presets.forEach { put(it.toJson()) } })
     }.toString()
 
@@ -217,6 +219,7 @@ data class Look(
                     visSens = o.optDouble("vse", 1.0).toFloat().coerceIn(0.5f, 2f),
                     visSmooth = o.optDouble("vsm", 0.6).toFloat().coerceIn(0f, 1f),
                     visCover = o.optBoolean("vco", true),
+                    autoSync = o.optBoolean("asy", true),
                     presets = o.optJSONArray("pp")?.let { a -> (0 until a.length()).mapNotNull { i -> PlayerPreset.fromJson(a.optJSONObject(i)) } } ?: emptyList(),
                 )
             }.getOrDefault(Look())

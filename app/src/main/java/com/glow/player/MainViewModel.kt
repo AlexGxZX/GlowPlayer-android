@@ -768,6 +768,15 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         c.addMediaItems(tracks.map(::item))
     }
 
+    /** 1.13: аудиоредактор — остановить музыку на время предпросмотра. */
+    fun pauseForEditor() { controller?.pause() }
+
+    /** 1.13: правка сохранена — перечитать медиатеку. */
+    fun editorSaved(path: String) {
+        _messages.tryEmit("Сохранено: $path")
+        reloadSoon()
+    }
+
     fun togglePlay() {
         val c = controller ?: return
         if (c.isPlaying) {
@@ -1722,13 +1731,142 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         val p = com.glow.player.net.GlowSync.parseLink(link)
         if (p == null) { _messages.tryEmit("Это не ссылка Glow для ПК"); return false }
         glowSync.setPeer(p)
+        glowSync.holdAuto = !hasOwnData()
+        glowSync.lastData = 0L
         syncOpen()
+        loadPcBackups()
         return true
     }
 
     fun syncForget() {
         glowSync.setPeer(null)
         _messages.tryEmit("ПК забыт")
+    }
+
+    // ---------- 1.13: фоновая синхронизация и резервная копия на ПК ----------
+
+    /** Есть ли у телефона свои данные (не чистая установка). */
+    private fun hasOwnData(): Boolean =
+        history.value.isNotEmpty() || playlists.value.isNotEmpty() || settings.value.favorites.isNotEmpty()
+
+    private val _pcBackups = MutableStateFlow<List<com.glow.player.net.PcBackup>?>(null)
+    /** Копии на ПК (null — ещё не загружены). */
+    val pcBackups: StateFlow<List<com.glow.player.net.PcBackup>?> = _pcBackups
+
+    private val _restoreOffer = MutableStateFlow<com.glow.player.net.PcBackup?>(null)
+    /** Чистый телефон, а на ПК есть копия — предложить восстановиться. */
+    val restoreOffer: StateFlow<com.glow.player.net.PcBackup?> = _restoreOffer
+
+    private val _backupBusy = MutableStateFlow(false)
+    val backupBusy: StateFlow<Boolean> = _backupBusy
+
+    /** Поднять сервер для ПК без открытия экрана синхронизации. */
+    private fun ensureSyncServer(): Boolean {
+        lanServer.glow = glowSync
+        if (!lanServer.start()) return false
+        _syncOn.value = true
+        return true
+    }
+
+    /** Один проход: сказать ПК свой адрес, обменяться данными, отправить копию. Тихо, без ошибок на экране. */
+    private suspend fun autoSyncOnce() {
+        if (!settings.value.look.autoSync || glowSync.peer.value == null) return
+        if (!ensureSyncServer()) return
+        if (!withContext(Dispatchers.IO) { glowSync.ping() }) return
+        // Чистый телефон: ждём решения о восстановлении (или выясняем, что копий нет).
+        if (glowSync.holdAuto) { if (_restoreOffer.value == null) loadPcBackups(); return }
+        val now = System.currentTimeMillis()
+        if (tracks.value.isNotEmpty() && !_syncDataBusy.value && now - glowSync.lastData >= AUTO_SYNC_EVERY - 30_000) {
+            _syncDataBusy.value = true
+            runCatching {
+                val remote = withContext(Dispatchers.IO) { glowSync.pcData() }
+                val (_, mine) = syncDataImport(remote)
+                withContext(Dispatchers.IO) { glowSync.sendData(syncDataExport()) }
+                glowSync.lastData = now
+                if (mine != "нового нет") _messages.tryEmit("С ПК: $mine")
+            }.onFailure { com.glow.player.data.Diag.log("sync", "фоновый обмен: ${it.message}") }
+            _syncDataBusy.value = false
+        }
+        if (hasOwnData() && now - glowSync.lastBackup >= 24 * 3600_000L) sendBackupToPc(manual = false)
+    }
+
+    /** Отправить резервную копию на ПК. Вручную — с сообщением, сама — тихо. */
+    fun sendBackupToPc(manual: Boolean = true) {
+        if (_backupBusy.value) return
+        if (manual && !hasOwnData()) { _messages.tryEmit("На телефоне пока нечего сохранять"); return }
+        _backupBusy.value = true
+        viewModelScope.launch {
+            val file = java.io.File(app.cacheDir, "pc-backup.zip")
+            runCatching {
+                if (!Backup.toFile(app, file)) throw java.io.IOException("Не получилось собрать копию")
+                withContext(Dispatchers.IO) { glowSync.uploadBackup(file) }
+                glowSync.lastBackup = System.currentTimeMillis()
+                glowSync.holdAuto = false
+            }.onSuccess {
+                if (manual) _messages.tryEmit("Копия отправлена на ПК")
+                com.glow.player.data.Diag.log("sync", "копия на ПК, ${file.length() / 1024} КБ")
+                if (manual) loadPcBackups()
+            }.onFailure {
+                if (manual) _messages.tryEmit(it.message ?: "ПК не отвечает")
+                com.glow.player.data.Diag.log("sync", "копия на ПК: ${it.message}")
+            }
+            runCatching { file.delete() }
+            _backupBusy.value = false
+        }
+    }
+
+    /** Список копий на ПК. Чистый телефон — сразу предложить восстановиться из подходящей. */
+    fun loadPcBackups() {
+        viewModelScope.launch {
+            val list = withContext(Dispatchers.IO) { runCatching { glowSync.pcBackups() }.getOrNull() } ?: return@launch
+            _pcBackups.value = list
+            if (glowSync.holdAuto) {
+                if (list.isEmpty()) glowSync.holdAuto = false
+                else _restoreOffer.value = list.firstOrNull { it.device.equals(glowSync.phoneName, true) } ?: list.first()
+            }
+        }
+    }
+
+    /** Не восстанавливаться: дальше всё как обычно. */
+    fun dismissRestore() {
+        _restoreOffer.value = null
+        glowSync.holdAuto = false
+    }
+
+    /** Восстановить телефон из копии на ПК. Glow перезапустится. */
+    fun restoreFromPc(b: com.glow.player.net.PcBackup) {
+        if (_backupBusy.value) return
+        _backupBusy.value = true
+        _restoreOffer.value = null
+        viewModelScope.launch {
+            val file = java.io.File(app.cacheDir, "pc-restore.zip")
+            val ok = runCatching {
+                withContext(Dispatchers.IO) { glowSync.downloadBackup(b.id, file) }
+                Backup.fromFile(app, file)
+            }.getOrElse { _messages.tryEmit(it.message ?: "ПК не отвечает"); false }
+            runCatching { file.delete() }
+            _backupBusy.value = false
+            if (ok) {
+                glowSync.holdAuto = false
+                glowSync.lastBackup = System.currentTimeMillis()
+                _messages.tryEmit("Копия восстановлена, Glow перезапускается")
+                kotlinx.coroutines.delay(800)
+                Backup.restartApp(app)
+            } else _messages.tryEmit("Не получилось восстановить копию")
+        }
+    }
+
+    private val AUTO_SYNC_EVERY = 15 * 60_000L
+
+    init {
+        // Если телефон сопряжён с ПК — синхронизация идёт сама, экран открывать не нужно.
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(8_000)
+            while (true) {
+                runCatching { autoSyncOnce() }
+                kotlinx.coroutines.delay(AUTO_SYNC_EVERY)
+            }
+        }
     }
 
     /** Скачать выбранное с ПК (то, чего нет на телефоне). */

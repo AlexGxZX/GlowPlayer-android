@@ -65,6 +65,10 @@ data class SyncJob(
     val error: String = "",
 )
 
+/** 1.13: резервная копия телефона, лежащая на ПК. */
+@Immutable
+data class PcBackup(val id: String, val device: String, val time: Long, val size: Long, val version: String)
+
 private class Cancelled : IOException("cancel")
 
 /**
@@ -157,6 +161,96 @@ class GlowSync(
         }
         Unit
     }
+
+    // ------------------------------------------------------------------ 1.13: фоновая синхронизация
+
+    /** Когда последний раз обменивались данными / отправляли копию (мс). */
+    var lastData: Long
+        get() = prefs.getLong("lastData", 0L)
+        set(v) = prefs.edit().putLong("lastData", v).apply()
+    var lastBackup: Long
+        get() = prefs.getLong("lastBackup", 0L)
+        set(v) = prefs.edit().putLong("lastBackup", v).apply()
+
+    /**
+     * Телефон сопряжён «с чистого листа» (нет своей истории и плейлистов): пока пользователь
+     * не решил, восстанавливаться ли из копии на ПК, сами ничего не отправляем —
+     * иначе пустая копия вытеснит хорошие.
+     */
+    var holdAuto: Boolean
+        get() = prefs.getBoolean("holdAuto", false)
+        set(v) = prefs.edit().putBoolean("holdAuto", v).apply()
+
+    /** Коротко: сообщить ПК адрес телефона без загрузки медиатеки. true — ПК на связи. */
+    fun ping(): Boolean {
+        val p = _peer.value ?: return false
+        return runCatching {
+            val body = JSONObject().put("name", deviceName()).put("port", port()).put("platform", "android").put("version", version())
+            val hello = request("POST", "/pair", body.toString().toByteArray())
+            _status.update {
+                it.copy(
+                    online = true, error = "",
+                    pcName = hello.optString("name").ifBlank { p.name },
+                    pcVersion = hello.optString("version"),
+                    free = if (hello.isNull("free")) null else hello.optLong("free"),
+                )
+            }
+            true
+        }.getOrElse { e ->
+            if (!_status.value.busy) _status.update { it.copy(online = false, error = e.message ?: "ошибка") }
+            false
+        }
+    }
+
+    /** Отправить файл копии на ПК. Старый ПК (до 1.17) ответит 404. */
+    fun uploadBackup(file: File): JSONObject {
+        val c = open("PUT", "/backup?device=${enc(deviceName())}&version=${enc(version())}")
+        try {
+            c.doOutput = true
+            c.readTimeout = 120_000
+            c.setRequestProperty("Content-Type", "application/zip")
+            c.setFixedLengthStreamingMode(file.length())
+            c.outputStream.use { o -> file.inputStream().use { it.copyTo(o, 64 * 1024) } }
+            if (c.responseCode == 404) throw IOException("ПК не умеет хранить копии — обнови Glow на ПК до 1.17")
+            ensureOk(c)
+            return JSONObject(c.inputStream.bufferedReader().use { it.readText() }.ifBlank { "{}" })
+        } catch (e: java.net.ConnectException) {
+            throw IOException("ПК не отвечает")
+        } catch (e: java.net.SocketTimeoutException) {
+            throw IOException("ПК не отвечает")
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    /** Копии телефонов на ПК, новые сверху. Старый ПК — пустой список. */
+    fun pcBackups(): List<PcBackup> {
+        val o = runCatching { request("GET", "/backup") }.getOrElse { e ->
+            if (e.message?.startsWith("404") == true) return emptyList() else throw e
+        }
+        val a = o.optJSONArray("backups") ?: return emptyList()
+        return (0 until a.length()).mapNotNull { i ->
+            val x = a.optJSONObject(i) ?: return@mapNotNull null
+            PcBackup(x.optString("id"), x.optString("device"), x.optLong("time") * 1000L, x.optLong("size"), x.optString("version"))
+        }.filter { it.id.isNotBlank() }
+    }
+
+    /** Скачать копию с ПК в файл. */
+    fun downloadBackup(id: String, dest: File) {
+        val c = open("GET", "/backup/${enc(id)}")
+        try {
+            c.readTimeout = 120_000
+            ensureOk(c)
+            c.inputStream.use { i -> dest.outputStream().use { i.copyTo(it, 64 * 1024) } }
+        } catch (e: java.net.ConnectException) {
+            throw IOException("ПК не отвечает")
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    /** Имя этого телефона — так ПК подписывает его копии. */
+    val phoneName: String get() = deviceName()
 
     // ------------------------------------------------------------------ клиент (запросы к ПК)
 

@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
@@ -129,6 +130,8 @@ class TrackActions(
     /** 1.10: открыть экран альбома / исполнителя трека. */
     val openAlbum: (Track) -> Unit = {},
     val openArtist: (Track) -> Unit = {},
+    /** 1.13: открыть аудиоредактор для трека. */
+    val openEditor: (Track) -> Unit = {},
 )
 
 /** Общая «шторка» снизу со стилем текущей темы. */
@@ -266,6 +269,7 @@ fun TrackMenu(
         MenuItem(Icons.Rounded.Info, "Информация о файле") { onDismiss(); actions.showInfo(track) }
         if (!track.isCue) MenuItem(Icons.Rounded.Delete, "Удалить с телефона", "Файл удалится насовсем", danger = true) { onDismiss(); actions.deleteTracks(listOf(track)) }
         MenuItem(Icons.Rounded.Edit, "Изменить название, исполнителя…") { onDismiss(); actions.editInfo(track) }
+        if (!track.isCue) MenuItem(Icons.Rounded.ContentCut, "Аудиоредактор", "Обрезать, вырезать, затухания · сохранит копию") { onDismiss(); actions.openEditor(track) }
         if (shown.fromPlayer) {
             MenuItem(Icons.Rounded.FormatQuote, "Текст песни") { onDismiss(); actions.openLyrics() }
             MenuItem(Icons.Rounded.AutoAwesome, "Визуализатор") { onDismiss(); actions.openVisualizer() }

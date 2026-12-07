@@ -61,6 +61,7 @@ import com.glow.player.MainViewModel
 import com.glow.player.data.AppStyle
 import com.glow.player.data.SyncItem
 import com.glow.player.data.Where
+import com.glow.player.net.PcBackup
 import com.glow.player.net.SyncJob
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
@@ -82,6 +83,13 @@ fun SyncScreen(vm: MainViewModel, onBack: () -> Unit) {
     val merged by vm.syncItems.collectAsStateWithLifecycle()
     val jobs by vm.glowSync.jobs.collectAsStateWithLifecycle()
     val dataBusy by vm.syncDataBusy.collectAsStateWithLifecycle()
+    val settings by vm.settings.collectAsStateWithLifecycle()
+    val backups by vm.pcBackups.collectAsStateWithLifecycle()
+    val restoreOffer by vm.restoreOffer.collectAsStateWithLifecycle()
+    val backupBusy by vm.backupBusy.collectAsStateWithLifecycle()
+    var restorePick by remember { mutableStateOf<PcBackup?>(null) }
+    var showBackups by remember { mutableStateOf(false) }
+    LaunchedEffect(peer, status.online) { if (peer != null && status.online == true) vm.loadPcBackups() }
 
     // Сервер открывается при входе и остаётся открытым, пока жив Glow: ПК может управлять и дальше.
     DisposableEffect(Unit) {
@@ -158,6 +166,18 @@ fun SyncScreen(vm: MainViewModel, onBack: () -> Unit) {
                     )
                 }
             }
+            if (peer != null) item {
+                Spacer(Modifier.height(12.dp))
+                BackupCard(
+                    autoSync = settings.look.autoSync,
+                    onAutoSync = { on -> vm.updateLook { it.copy(autoSync = on) } },
+                    backups = backups,
+                    online = status.online == true,
+                    busy = backupBusy,
+                    onSend = { vm.sendBackupToPc() },
+                    onRestore = { showBackups = true },
+                )
+            }
             if (jobs.isNotEmpty()) item { JobsCard(jobs, onCancel = vm.glowSync::cancel, onClear = vm.glowSync::clearDone) }
             if (peer != null && merged != null) {
                 item {
@@ -220,6 +240,21 @@ fun SyncScreen(vm: MainViewModel, onBack: () -> Unit) {
             }
         }
 
+        // Чистый телефон, а на ПК есть копия — предложить восстановиться.
+        RestorePanel(
+            offer = restoreOffer,
+            busy = backupBusy,
+            onRestore = { b -> vm.restoreFromPc(b) },
+            onOther = { vm.dismissRestore(); showBackups = true },
+            onDismiss = vm::dismissRestore,
+        )
+        BackupListPanel(
+            visible = showBackups,
+            list = backups.orEmpty(),
+            onPick = { showBackups = false; restorePick = it },
+            onDismiss = { showBackups = false },
+        )
+        ConfirmRestorePanel(restorePick, onConfirm = { b -> restorePick = null; vm.restoreFromPc(b) }, onDismiss = { restorePick = null })
         LinkPanel(linkDialog, onDismiss = { linkDialog = false }) { link -> if (vm.syncPair(link)) linkDialog = false }
         DeleteWherePanel(
             visible = confirmDelete,
@@ -513,6 +548,128 @@ private fun DeleteWherePanel(
         }
     }
 }
+
+@Composable
+private fun BackupCard(
+    autoSync: Boolean,
+    onAutoSync: (Boolean) -> Unit,
+    backups: List<PcBackup>?,
+    online: Boolean,
+    busy: Boolean,
+    onSend: () -> Unit,
+    onRestore: () -> Unit,
+) {
+    val t = LocalUi.current.t
+    Card {
+        SwitchRow(
+            "Синхронизировать в фоне",
+            "Пока Glow запущен: раз в 15 минут история, избранное и плейлисты, раз в сутки — резервная копия на ПК",
+            autoSync, onAutoSync,
+        )
+        Divider()
+        Column(Modifier.padding(16.dp)) {
+            Text("Резервная копия на ПК", color = t.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            val last = backups?.firstOrNull()
+            Text(
+                when {
+                    !online -> "ПК не на связи"
+                    backups == null -> "Проверяю…"
+                    last == null -> "На ПК копий пока нет"
+                    else -> "Копий: ${backups.size} · последняя ${dateText(last.time)} с «${last.device}», ${sizeText(last.size)}"
+                },
+                color = t.muted, fontSize = 12.sp,
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                BarButton(if (busy) "Подождите…" else "Отправить сейчас", primary = true, modifier = Modifier.weight(1f)) { if (!busy && online) onSend() }
+                BarButton("Восстановить…", modifier = Modifier.weight(1f)) { if (!busy && online && !backups.isNullOrEmpty()) onRestore() }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "В копии плейлисты, история, оценки, обложки, тексты и настройки — без музыки. ПК хранит 5 последних копий.",
+                color = t.muted, fontSize = 11.sp, lineHeight = 15.sp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun RestorePanel(offer: PcBackup?, busy: Boolean, onRestore: (PcBackup) -> Unit, onOther: () -> Unit, onDismiss: () -> Unit) {
+    val t = LocalUi.current.t
+    BottomPanel(visible = offer != null, onDismiss = onDismiss) {
+        val b = offer ?: return@BottomPanel
+        Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
+            Text("Восстановить с ПК?", color = t.text, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "На ПК есть резервная копия телефона «${b.device}» от ${dateText(b.time)}: плейлисты, история, оценки и настройки. Glow перезапустится.",
+                color = t.muted, fontSize = 13.sp,
+            )
+            Spacer(Modifier.height(14.dp))
+            BarButton(if (busy) "Восстанавливаю…" else "Восстановить", primary = true) { if (!busy) onRestore(b) }
+            Spacer(Modifier.height(8.dp))
+            BarButton("Выбрать другую копию", onClick = onOther)
+            Spacer(Modifier.height(8.dp))
+            BarButton("Не нужно", onClick = onDismiss)
+            Spacer(Modifier.height(12.dp))
+        }
+    }
+}
+
+@Composable
+private fun BackupListPanel(visible: Boolean, list: List<PcBackup>, onPick: (PcBackup) -> Unit, onDismiss: () -> Unit) {
+    val ui = LocalUi.current
+    val t = ui.t
+    BottomPanel(visible = visible, onDismiss = onDismiss) {
+        Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
+            Text("Копии на ПК", color = t.text, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+            Spacer(Modifier.height(8.dp))
+            if (list.isEmpty()) Text("Копий нет.", color = t.muted, fontSize = 13.sp)
+            list.take(20).forEach { b ->
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { onPick(b) }.padding(vertical = 10.dp, horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(b.device, color = t.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            dateText(b.time) + " · " + sizeText(b.size) + (if (b.version.isNotBlank() && b.version != "0") " · Glow ${b.version}" else ""),
+                            color = t.muted, fontSize = 12.sp,
+                        )
+                    }
+                    Text("Выбрать", color = ui.accentText, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            BarButton("Закрыть", onClick = onDismiss)
+            Spacer(Modifier.height(12.dp))
+        }
+    }
+}
+
+@Composable
+private fun ConfirmRestorePanel(pick: PcBackup?, onConfirm: (PcBackup) -> Unit, onDismiss: () -> Unit) {
+    val t = LocalUi.current.t
+    BottomPanel(visible = pick != null, onDismiss = onDismiss) {
+        val b = pick ?: return@BottomPanel
+        Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
+            Text("Заменить данные телефона?", color = t.text, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Плейлисты, история, оценки и настройки станут как в копии «${b.device}» от ${dateText(b.time)}. Музыка не трогается. Glow перезапустится.",
+                color = t.muted, fontSize = 13.sp,
+            )
+            Spacer(Modifier.height(14.dp))
+            BarButton("Восстановить", primary = true) { onConfirm(b) }
+            Spacer(Modifier.height(8.dp))
+            BarButton("Отмена", onClick = onDismiss)
+            Spacer(Modifier.height(12.dp))
+        }
+    }
+}
+
+private fun dateText(ms: Long): String =
+    java.text.SimpleDateFormat("d MMM, HH:mm", java.util.Locale("ru")).format(java.util.Date(ms))
 
 private fun sizeText(b: Long): String {
     if (b <= 0) return ""

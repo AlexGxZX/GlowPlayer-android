@@ -76,6 +76,16 @@ object Backup {
         return count > 0
     }
 
+    /** 1.13: копия во временный файл — для отправки на ПК. */
+    suspend fun toFile(context: Context, file: File): Boolean = withContext(Dispatchers.IO) {
+        runCatching { file.outputStream().use { write(context, it) }; file.length() > 0 }.getOrDefault(false)
+    }
+
+    /** 1.13: восстановление из файла (копия, скачанная с ПК). */
+    suspend fun fromFile(context: Context, file: File): Boolean = withContext(Dispatchers.IO) {
+        runCatching { file.inputStream().use { read(context, it) } }.getOrDefault(false)
+    }
+
     /** Копия в выбранную папку (автокопия раз в сутки или вручную). */
     suspend fun toFolder(context: Context, folder: String): Boolean = withContext(Dispatchers.IO) {
         runCatching {

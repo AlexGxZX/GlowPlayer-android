@@ -120,8 +120,15 @@ fun AlphabetRail(keys: List<String>, perRow: Int, state: LazyListState, modifier
     }
 }
 
-/** «9 ч 12 мин» или «35 мин». */
+/** «9 ч 12 мин 5 с» или «35 мин 40 с». */
 fun durationWord(ms: Long): String {
-    val min = (ms / 60_000L).toInt()
-    return if (min >= 60) "${min / 60} ч ${min % 60} мин" else "$min мин"
+    val total = ms / 1000L
+    val h = total / 3600
+    val m = total % 3600 / 60
+    val s = total % 60
+    return when {
+        h > 0 -> "$h ч $m мин $s с"
+        m > 0 -> "$m мин $s с"
+        else -> "$s с"
+    }
 }
