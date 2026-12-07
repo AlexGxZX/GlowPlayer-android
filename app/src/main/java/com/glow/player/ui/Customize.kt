@@ -132,7 +132,7 @@ fun CustomizeSettings(
                 }
             }
             Text(
-                if (themes.isEmpty()) "Своя тема: стиль-основа и свои цвета, скругления и рамки."
+                if (themes.isEmpty()) "Glow Design Lab: собери свою тему за 7 шагов — цвета, материалы, формы, анимации и плеер."
                 else "Нажми — применить, удерживай — редактировать.",
                 color = t.muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp),
             )
@@ -302,7 +302,7 @@ fun CustomizeSettings(
 
 /** Мини-превью цветов темы. */
 @Composable
-private fun ThemeSwatch(th: CustomTheme, modifier: Modifier) {
+internal fun ThemeSwatch(th: CustomTheme, modifier: Modifier) {
     val ui = LocalUi.current
     val base = remember(th) { tokensFor(th.base, Color(if (th.accent != 0) th.accent else 0xFF7C5CFF.toInt())).withTheme(th) }
     Canvas(modifier.clip(RoundedCornerShape(10.dp))) {
@@ -314,152 +314,9 @@ private fun ThemeSwatch(th: CustomTheme, modifier: Modifier) {
     }
 }
 
-/* ======================================================================
- * Редактор темы
- * ====================================================================== */
-
-private enum class ColorSlot(val title: String) { BG("Фон"), SURFACE("Карточки"), TEXT("Текст"), MUTED("Второстепенный текст"), ACCENT("Акцент"), LINE("Линии") }
-
-@Composable
-fun ThemeEditorScreen(vm: MainViewModel, id: String?, onBack: () -> Unit) {
-    val ui = LocalUi.current
-    val t = ui.t
-    val themes by vm.customThemes.collectAsStateWithLifecycle()
-    val scope = rememberCoroutineScope()
-    val clipboard = LocalClipboardManager.current
-    // Новая тема начинается с текущих цветов — так проще менять, чем собирать с нуля.
-    var th by remember(id) {
-        mutableStateOf(
-            themes.firstOrNull { it.id == id } ?: CustomTheme(
-                base = ui.style, bg = t.bg.toArgb(), surface = t.surface.toArgb(), text = t.text.toArgb(),
-                muted = t.muted.toArgb(), accent = ui.accent.toArgb(), line = t.line.toArgb(),
-                radius = t.radius.value.toInt(), coverRadius = t.coverRadius.value.toInt(),
-            ),
-        )
-    }
-    var open by remember { mutableStateOf<ColorSlot?>(null) }
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) scope.launch { vm.themeFromImage(uri, th)?.let { th = it } }
-    }
-    val exportFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri != null) vm.exportTheme(th, uri)
-    }
-    val preview = tokensFor(th.base, Color(if (th.accent != 0) th.accent else ui.accent.toArgb())).withTheme(th)
-    val accent = if (th.accent != 0) Color(th.accent) else ui.accent
-
-    Box(Modifier.fillMaxSize().background(t.bg)) {
-        LazyColumn(
-            Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding(),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-        ) {
-            item {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    RoundIconButton(Icons.Rounded.ArrowBack, "Назад", onBack, background = t.surface)
-                    Text(if (id == null) "Новая тема" else "Тема", color = t.text, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(start = 12.dp).weight(1f))
-                }
-                Spacer(Modifier.height(14.dp))
-                // Живое превью.
-                ThemePreview(preview, accent)
-                Spacer(Modifier.height(14.dp))
-                FieldBox(th.name, "Название") { th = th.copy(name = it.take(40)) }
-                Spacer(Modifier.height(12.dp))
-                Text("Основа", color = t.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                ChoiceChips(AppStyle.entries, th.base, { it.title }) { v -> th = th.copy(base = v) }
-                Spacer(Modifier.height(12.dp))
-                BigButton("Палитра из картинки", Icons.Rounded.Add, primary = false, modifier = Modifier.fillMaxWidth()) {
-                    imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                }
-                Spacer(Modifier.height(12.dp))
-            }
-            ColorSlot.entries.forEach { slot ->
-                item(key = slot.name) {
-                    val value = when (slot) {
-                        ColorSlot.BG -> th.bg; ColorSlot.SURFACE -> th.surface; ColorSlot.TEXT -> th.text
-                        ColorSlot.MUTED -> th.muted; ColorSlot.ACCENT -> th.accent; ColorSlot.LINE -> th.line
-                    }
-                    fun set(v: Int) {
-                        th = when (slot) {
-                            ColorSlot.BG -> th.copy(bg = v); ColorSlot.SURFACE -> th.copy(surface = v); ColorSlot.TEXT -> th.copy(text = v)
-                            ColorSlot.MUTED -> th.copy(muted = v); ColorSlot.ACCENT -> th.copy(accent = v); ColorSlot.LINE -> th.copy(line = v)
-                        }
-                    }
-                    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(t.radius)).background(t.surface)) {
-                        Row(
-                            Modifier.fillMaxWidth().clickable { open = if (open == slot) null else slot }.padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(Modifier.size(30.dp).clip(CircleShape).background(Color(value)).border(1.dp, t.line, CircleShape))
-                            Text(slot.title, color = t.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 12.dp).weight(1f))
-                            Text("#" + Integer.toHexString(value).uppercase().padStart(8, '0'), color = t.muted, fontSize = 12.sp)
-                        }
-                        if (open == slot) ColorEditor(value) { set(it) }
-                    }
-                }
-            }
-            item {
-                Spacer(Modifier.height(12.dp))
-                Text("Скругление карточек: ${th.radius.coerceAtLeast(0)}", color = t.text, fontSize = 13.sp)
-                AccentSlider(th.radius.coerceAtLeast(0).toFloat(), 0f..32f) { th = th.copy(radius = it.toInt()) }
-                Text("Скругление обложек: ${th.coverRadius.coerceAtLeast(0)}", color = t.text, fontSize = 13.sp)
-                AccentSlider(th.coverRadius.coerceAtLeast(0).toFloat(), 0f..60f) { th = th.copy(coverRadius = it.toInt()) }
-                Spacer(Modifier.height(16.dp))
-                BigButton("Сохранить и применить", Icons.Rounded.Check, primary = true, modifier = Modifier.fillMaxWidth()) {
-                    vm.saveTheme(th.copy(name = th.name.ifBlank { "Моя тема" }))
-                    onBack()
-                }
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    BigButton("Код", Icons.Rounded.Add, primary = false, modifier = Modifier.weight(1f)) {
-                        clipboard.setText(AnnotatedString(th.toCode()))
-                        vm.notify("Код темы скопирован")
-                    }
-                    BigButton("Файл", Icons.Rounded.Add, primary = false, modifier = Modifier.weight(1f)) {
-                        exportFile.launch(th.name.replace(Regex("[^\\p{L}\\p{N} _-]"), "_") + ".glowtheme")
-                    }
-                }
-                if (id != null) {
-                    Text(
-                        "Удалить тему", color = Color(0xFFE5484D), fontSize = 14.sp, fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(vertical = 18.dp).clip(RoundedCornerShape(10.dp)).clickable { vm.deleteTheme(id); onBack() }.padding(8.dp),
-                    )
-                }
-                Spacer(Modifier.height(30.dp))
-            }
-        }
-    }
-}
-
-/** Превью темы: строка трека, мини-плеер и кнопка. */
-@Composable
-private fun ThemePreview(tk: Tokens, accent: Color) {
-    Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(tk.bg).border(1.dp, tk.line, RoundedCornerShape(20.dp)).padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Text("Медиатека", color = tk.text, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
-        listOf("Moonlight Dream" to "Starfall", "Lost in the Night" to "Velvet Skies").forEachIndexed { i, (a, b) ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(42.dp).clip(RoundedCornerShape(tk.coverRadius.coerceAtMost(14.dp))).background(Brush.linearGradient(listOf(accent, tk.surface))))
-                Column(Modifier.padding(start = 12.dp).weight(1f)) {
-                    Text(a, color = if (i == 0) accent else tk.text, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    Text(b, color = tk.muted, fontSize = 12.sp)
-                }
-            }
-        }
-        Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(tk.radius)).background(tk.surface).border(1.dp, tk.line, RoundedCornerShape(tk.radius)).padding(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(accent.copy(alpha = 0.6f)))
-            Text("Мини-плеер", color = tk.text, fontSize = 13.sp, modifier = Modifier.padding(start = 10.dp).weight(1f))
-            Box(Modifier.size(34.dp).clip(CircleShape).background(tk.primaryButton))
-        }
-    }
-}
-
 /** Редактор цвета: оттенок, насыщенность, яркость, прозрачность, HEX и готовые цвета. */
 @Composable
-private fun ColorEditor(argb: Int, onChange: (Int) -> Unit) {
+internal fun ColorEditor(argb: Int, onChange: (Int) -> Unit) {
     val ui = LocalUi.current
     val t = ui.t
     val hsv = remember(argb) { FloatArray(3).also { android.graphics.Color.colorToHSV(argb, it) } }
@@ -497,7 +354,7 @@ private fun GradientTrack(colors: List<Color>) {
 }
 
 @Composable
-private fun FieldBox(value: String, hint: String, onChange: (String) -> Unit) {
+internal fun FieldBox(value: String, hint: String, onChange: (String) -> Unit) {
     val ui = LocalUi.current
     val t = ui.t
     val shape = RoundedCornerShape(14.dp)

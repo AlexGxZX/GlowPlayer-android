@@ -291,6 +291,8 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
         saving = saving,
         background = customBackground,
         look = settings.look,
+        // 1.12: обводка карточек из своей темы.
+        traits = customTheme?.outline?.let { traits.copy(border = it.dp) } ?: traits,
         playerBackground = playerBackground,
         depth = settings.look.depth && !saving,
         bgDim = settings.bgDim,
@@ -829,7 +831,7 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
                                     onOpenPlayer = { go(Route.Player) },
                                 )
                             }
-                            is Route.ThemeEdit -> ThemeEditorScreen(vm, r.id, ::back)
+                            is Route.ThemeEdit -> DesignLabScreen(vm, r.id, ::back)
                             Route.PlayerBuilder -> PlayerBuilderScreen(vm, ::back) { go(Route.Player) }
                             Route.Duplicates -> DuplicatesScreen(vm, ::back)
                             Route.SyncR -> SyncScreen(vm, onBack = ::back)

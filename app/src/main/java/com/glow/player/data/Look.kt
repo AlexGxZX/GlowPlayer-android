@@ -329,7 +329,11 @@ fun AppSettings.scheduled(hour: Int): AppSettings {
 
 // ------------------------------------------------------------------ свои темы
 
-/** Своя тема: стиль-основа и свои цвета (ARGB). 0 — взять из основы. */
+/**
+ * Своя тема (1.12 — Glow Design Lab): стиль-основа, цвета (ARGB, 0 — взять из основы),
+ * материалы, геометрия, анимации и экраны. Необязательные поля (null) — «не менять».
+ * Файл .glowtheme — общий формат с ПК, описан в docs/GLOWTHEME.md.
+ */
 data class CustomTheme(
     val id: String = UUID.randomUUID().toString().take(8),
     val name: String = "Моя тема",
@@ -344,25 +348,118 @@ data class CustomTheme(
     val coverRadius: Int = -1,
     val border: Float = 1f,
     val light: Boolean = false,
+    /** 1.12: сила свечения, множитель к стилю (0..2). null — как в стиле. */
+    val glow: Float? = null,
+    /** 1.12: обводка карточек, dp (0..3). null — как в стиле. */
+    val outline: Float? = null,
+    val depth: Boolean? = null,
+    val font: FontChoice? = null,
+    val density: ListDensity? = null,
+    val rows: RowKind? = null,
+    val motion: Motion? = null,
+    val albumAnim: AlbumAnim? = null,
+    val beat: Float? = null,
+    val animations: Boolean? = null,
+    /** 1.12: вид экрана плеера. null — не менять. */
+    val player: PlayerPreset? = null,
 ) {
-    fun toJson(): JSONObject = JSONObject()
-        .put("id", id).put("name", name).put("base", base.name)
-        .put("bg", bg).put("surface", surface).put("text", text).put("muted", muted).put("accent", accent).put("line", line)
-        .put("radius", radius).put("cover", coverRadius).put("border", border.toDouble()).put("light", light)
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("glow", "theme"); put("v", FORMAT)
+        // Плоские поля — их читают Glow до 1.12.
+        put("id", id); put("name", name); put("base", base.name)
+        put("bg", bg); put("surface", surface); put("text", text); put("muted", muted); put("accent", accent); put("line", line)
+        put("radius", radius); put("cover", coverRadius); put("border", border.toDouble()); put("light", light)
+        // Разделы 1.12 (цвета — #AARRGGBB, как на ПК).
+        put("colors", JSONObject().apply {
+            put("bg", hex(bg)); put("surface", hex(surface)); put("text", hex(text))
+            put("muted", hex(muted)); put("accent", hex(accent)); put("line", hex(line))
+        })
+        put("material", JSONObject().apply {
+            glow?.let { put("glow", it.toDouble()) }; outline?.let { put("outline", it.toDouble()) }; depth?.let { put("depth", it) }
+        })
+        put("geometry", JSONObject().apply {
+            put("radius", radius); put("cover", coverRadius)
+            font?.let { put("font", it.name) }; density?.let { put("density", it.name) }; rows?.let { put("rows", it.name) }
+        })
+        put("motion", JSONObject().apply {
+            motion?.let { put("transitions", it.name) }; albumAnim?.let { put("album", it.name) }
+            beat?.let { put("beat", it.toDouble()) }; animations?.let { put("animations", it) }
+        })
+        player?.let { put("player", it.toJson()) }
+    }
 
     /** Короткий код темы для обмена (base64 от JSON). */
     fun toCode(): String = "GLOW1:" + android.util.Base64.encodeToString(toJson().toString().toByteArray(), android.util.Base64.NO_WRAP or android.util.Base64.URL_SAFE)
 
-    companion object {
-        fun fromJson(o: JSONObject, keepId: Boolean = true) = CustomTheme(
-            id = if (keepId) o.optString("id").ifBlank { UUID.randomUUID().toString().take(8) } else UUID.randomUUID().toString().take(8),
-            name = o.optString("name", "Тема"),
-            base = runCatching { AppStyle.valueOf(o.optString("base")) }.getOrDefault(AppStyle.AURA),
-            bg = o.optInt("bg"), surface = o.optInt("surface"), text = o.optInt("text"), muted = o.optInt("muted"),
-            accent = o.optInt("accent"), line = o.optInt("line"),
-            radius = o.optInt("radius", -1), coverRadius = o.optInt("cover", -1),
-            border = o.optDouble("border", 1.0).toFloat(), light = o.optBoolean("light"),
+    /** Настройки, которые тема меняет при применении (кроме цветов — они рисуются из темы). */
+    fun applyTo(s: AppSettings): AppSettings {
+        var l = s.look.copy(themeId = id)
+        density?.let { l = l.copy(density = it) }
+        rows?.let { l = l.copy(rowKind = it) }
+        motion?.let { l = l.copy(motion = it) }
+        albumAnim?.let { l = l.copy(albumAnim = it) }
+        beat?.let { l = l.copy(beat = it) }
+        depth?.let { l = l.copy(depth = it) }
+        player?.let { l = it.applyTo(l) }
+        return s.copy(
+            style = base, look = l,
+            font = font?.takeIf { it != FontChoice.CUSTOM } ?: s.font,
+            animations = animations ?: s.animations,
         )
+    }
+
+    companion object {
+        const val FORMAT = 2
+
+        private fun hex(v: Int) = "#" + Integer.toHexString(v).uppercase().padStart(8, '0')
+
+        /** «#RRGGBB», «#AARRGGBB» или число. Пусто или ошибка — 0 (из основы). */
+        private fun color(o: JSONObject?, key: String, flat: Int): Int {
+            if (o == null || !o.has(key)) return flat
+            val v = o.opt(key)
+            if (v is Number) return v.toInt()
+            val h = v.toString().trim().removePrefix("#")
+            val n = when (h.length) { 6 -> ("FF$h").toLongOrNull(16); 8 -> h.toLongOrNull(16); else -> null } ?: return flat
+            return n.toInt()
+        }
+
+        private inline fun <reified E : Enum<E>> JSONObject?.enumOrNull(key: String): E? =
+            this?.optString(key)?.takeIf { it.isNotBlank() }?.let { runCatching { enumValueOf<E>(it) }.getOrNull() }
+
+        private fun JSONObject?.floatOrNull(key: String, range: ClosedFloatingPointRange<Float>): Float? =
+            this?.takeIf { it.has(key) }?.optDouble(key)?.takeIf { !it.isNaN() }?.toFloat()?.coerceIn(range)
+
+        private fun JSONObject?.boolOrNull(key: String): Boolean? = this?.takeIf { it.has(key) }?.optBoolean(key)
+
+        fun fromJson(o: JSONObject, keepId: Boolean = true): CustomTheme {
+            val colors = o.optJSONObject("colors")
+            val mat = o.optJSONObject("material")
+            val geo = o.optJSONObject("geometry")
+            val mot = o.optJSONObject("motion")
+            return CustomTheme(
+                id = if (keepId) o.optString("id").ifBlank { UUID.randomUUID().toString().take(8) } else UUID.randomUUID().toString().take(8),
+                name = o.optString("name", "Тема").trim().take(40).ifBlank { "Тема" },
+                // Стиль, которого нет на телефоне (например, только с ПК), — Aura.
+                base = runCatching { AppStyle.valueOf(o.optString("base")) }.getOrDefault(AppStyle.AURA),
+                bg = color(colors, "bg", o.optInt("bg")), surface = color(colors, "surface", o.optInt("surface")),
+                text = color(colors, "text", o.optInt("text")), muted = color(colors, "muted", o.optInt("muted")),
+                accent = color(colors, "accent", o.optInt("accent")), line = color(colors, "line", o.optInt("line")),
+                radius = (geo?.optInt("radius", o.optInt("radius", -1)) ?: o.optInt("radius", -1)).coerceIn(-1, 40),
+                coverRadius = (geo?.optInt("cover", o.optInt("cover", -1)) ?: o.optInt("cover", -1)).coerceIn(-1, 80),
+                border = o.optDouble("border", 1.0).toFloat(), light = o.optBoolean("light"),
+                glow = mat.floatOrNull("glow", 0f..2f),
+                outline = mat.floatOrNull("outline", 0f..3f),
+                depth = mat.boolOrNull("depth"),
+                font = geo.enumOrNull<FontChoice>("font")?.takeIf { it != FontChoice.CUSTOM },
+                density = geo.enumOrNull<ListDensity>("density"),
+                rows = geo.enumOrNull<RowKind>("rows"),
+                motion = mot.enumOrNull<Motion>("transitions"),
+                albumAnim = mot.enumOrNull<AlbumAnim>("album"),
+                beat = mot.floatOrNull("beat", 0f..2f),
+                animations = mot.boolOrNull("animations"),
+                player = o.optJSONObject("player")?.let { PlayerPreset.fromJson(it) },
+            )
+        }
 
         /** Читает и код «GLOW1:…», и сам JSON. */
         fun parse(text: String): CustomTheme? = runCatching {
@@ -370,8 +467,18 @@ data class CustomTheme(
             val json = if (t.startsWith("GLOW1:")) {
                 String(android.util.Base64.decode(t.removePrefix("GLOW1:"), android.util.Base64.NO_WRAP or android.util.Base64.URL_SAFE))
             } else t
-            fromJson(JSONObject(json), keepId = false)
+            val o = JSONObject(json)
+            val kind = o.optString("glow", "theme")
+            if (kind != "theme") return@runCatching null
+            fromJson(o, keepId = false)
         }.getOrNull()
+
+        /** Версия формата файла (для предупреждения о файле из новой версии Glow). */
+        fun formatOf(text: String): Int = runCatching {
+            val t = text.trim()
+            val json = if (t.startsWith("GLOW1:")) String(android.util.Base64.decode(t.removePrefix("GLOW1:"), android.util.Base64.NO_WRAP or android.util.Base64.URL_SAFE)) else t
+            JSONObject(json).optInt("v", 1)
+        }.getOrDefault(1)
     }
 }
 

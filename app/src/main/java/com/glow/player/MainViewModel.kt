@@ -896,7 +896,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     fun saveTheme(t: com.glow.player.data.CustomTheme, apply: Boolean = true) {
         viewModelScope.launch {
             themeStore.put(t)
-            if (apply) updateSettings { it.copy(style = t.base, look = it.look.copy(themeId = t.id)) }
+            if (apply) updateSettings { t.applyTo(it) }
         }
     }
 
@@ -909,14 +909,15 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun applyTheme(id: String) {
         val t = customThemes.value.firstOrNull { it.id == id } ?: return
-        updateSettings { it.copy(style = t.base, look = it.look.copy(themeId = id)) }
+        updateSettings { t.applyTo(it) }
     }
 
     /** Тема из кода «GLOW1:…» или JSON (буфер обмена). */
     fun importThemeCode(text: String): Boolean {
         val t = com.glow.player.data.CustomTheme.parse(text) ?: run { _messages.tryEmit("Это не код темы Glow"); return false }
         saveTheme(t)
-        _messages.tryEmit("Тема «${t.name}» добавлена")
+        val newer = com.glow.player.data.CustomTheme.formatOf(text) > com.glow.player.data.CustomTheme.FORMAT
+        _messages.tryEmit(if (newer) "Тема из новой версии Glow: часть настроек могла не перенестись" else "Тема «${t.name}» добавлена")
         return true
     }
 

@@ -378,5 +378,6 @@ fun Tokens.withTheme(th: com.glow.player.data.CustomTheme): Tokens {
         primaryButton = acc,
         onPrimaryButton = if (acc.luminance() > 0.55f) Color(0xFF0B0B0F) else Color.White,
         defaultAccent = if (th.accent != 0) Color(th.accent) else defaultAccent,
+        glowFactor = th.glow?.let { glowFactor.coerceAtLeast(0.35f) * it } ?: glowFactor,
     )
 }
