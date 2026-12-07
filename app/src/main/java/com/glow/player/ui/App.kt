@@ -453,6 +453,11 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
                 vm.playPlaylist(i.getStringExtra(com.glow.player.IntentBus.EXTRA_PLAYLIST).orEmpty())
                 if (stack.last() != Route.Player) stack.add(Route.Player)
             }
+            // 2.0: уведомление фонового Glow Flow — выполнить правило/схему.
+            i.hasExtra(com.glow.player.flow.FlowBackground.EXTRA_FLOW) -> {
+                if (tracks.isEmpty()) return@LaunchedEffect
+                vm.runFlowRef(i.getStringExtra(com.glow.player.flow.FlowBackground.EXTRA_FLOW).orEmpty())
+            }
             i.getBooleanExtra(com.glow.player.IntentBus.EXTRA_OPEN_PLAYER, false) ->
                 if (stack.last() != Route.Player) stack.add(Route.Player)
             // Ссылка glow://pair из QR-кода ПК (если сканировали системной камерой).

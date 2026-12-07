@@ -135,9 +135,14 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     /** Треки медиатеки с учётом исключённых папок. */
     // Зависим только от исключённых папок, а не от всех настроек: иначе каждое движение
     // ползунка в настройках пересобирало бы медиатеку и экран тормозил.
-    val tracks: StateFlow<List<Track>> = combine(tagged, settings.map { it.excludedFolders }.distinctUntilChanged()) { list, excluded ->
-        if (excluded.isEmpty()) list
+    val tracks: StateFlow<List<Track>> = combine(
+        tagged, settings.map { it.excludedFolders }.distinctUntilChanged(),
+        com.glow.player.net.Shelf.keys.also { com.glow.player.net.Shelf.load(app) },
+    ) { list, excluded, shelf ->
+        val shown = if (excluded.isEmpty()) list
         else list.filter { t -> excluded.none { ex -> t.folderPath == ex || t.folderPath.startsWith("$ex/") } }
+        // 2.0: треки, отложенные на ПК («Отложенные»), не показываем — файл остаётся на месте.
+        if (shelf.isEmpty()) shown else shown.filterNot { com.glow.player.net.Shelf.key(it.fileName, it.sizeBytes) in shelf }
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val tagEdits: StateFlow<Map<Long, TagEdit>> = store.tags
@@ -384,6 +389,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
             handleSleepOnTransition(reason)
             maybeExtendQueue()
             saveResume()
+            if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) flowEngine.event(com.glow.player.flow.FlowTrigger.TRACK_CHANGE)
         }
 
         override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
@@ -400,6 +406,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (isPlaying) flowEngine.event(com.glow.player.flow.FlowTrigger.PLAY_START)
             if (!isPlaying) {
                 saveResume()
                 flushListening()
@@ -1121,8 +1128,8 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         if (_onlineBusy.value) return
         viewModelScope.launch {
             _onlineBusy.value = true
-            _messages.tryEmit("Ищу текст на LRCLIB…")
-            val text = com.glow.player.data.Online.lyrics(originalTrack(track))
+            _messages.tryEmit("Ищу текст…")
+            val text = com.glow.player.data.Online.lyrics(originalTrack(track), settings.value.look.moreSources)
             _onlineBusy.value = false
             if (text == null) _messages.tryEmit("Текст не нашёлся")
             else {
@@ -1137,7 +1144,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _onlineBusy.value = true
             _messages.tryEmit("Ищу обложку…")
-            val file = com.glow.player.data.Online.cover(app.cacheDir, originalTrack(track))
+            val file = com.glow.player.data.Online.cover(app.cacheDir, originalTrack(track), settings.value.look.moreSources)
             _onlineBusy.value = false
             if (file == null) { _messages.tryEmit("Обложка не нашлась"); return@launch }
             // Обложку ставим на весь альбом.
@@ -1806,6 +1813,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
                 val (_, mine) = syncDataImport(remote)
                 val doc = syncDataExport()
                 val res = withContext(Dispatchers.IO) { glowSync.sendData(doc) }
+                applyPcFlow(withContext(Dispatchers.IO) { glowSync.pcFlow() })
                 "Телефон: $mine. ПК: ${res.optString("message").ifBlank { "готово" }}"
             }.onSuccess { _messages.tryEmit(it) }
                 .onFailure { _messages.tryEmit("Не удалось обменяться данными: ${it.message}") }
@@ -1909,6 +1917,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
                 val remote = withContext(Dispatchers.IO) { glowSync.pcData() }
                 val (_, mine) = syncDataImport(remote)
                 withContext(Dispatchers.IO) { glowSync.sendData(syncDataExport()) }
+                applyPcFlow(withContext(Dispatchers.IO) { glowSync.pcFlow() })
                 glowSync.lastData = now
                 if (mine != "нового нет") _messages.tryEmit("С ПК: $mine")
             }.onFailure { com.glow.player.data.Diag.log("sync", "фоновый обмен: ${it.message}") }
@@ -2723,62 +2732,199 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         c.prepare()
     }
 
-    // ---------- 1.14: Glow Flow ----------
+    // ---------- 1.14: Glow Flow (2.0: схемы из узлов, работа при закрытом Glow) ----------
 
     private val flowStore = com.glow.player.flow.FlowStore(app)
     val flowRules: StateFlow<List<com.glow.player.flow.FlowRule>> = flowStore.rules
-    private val flowEngine = com.glow.player.flow.FlowEngine(app, viewModelScope, { flowStore.rules.value }) { rule, _ -> runFlowRule(rule) }
+    val flowGraphs: StateFlow<List<com.glow.player.flow.FlowGraph>> = flowStore.graphs
+    private val flowEngine = com.glow.player.flow.FlowEngine(
+        app, viewModelScope, { flowStore.rules.value }, { rule, _ -> runFlowRule(rule) },
+        { flowStore.graphs.value }, { g, start, _ -> runFlowGraph(g, start) },
+    )
 
     init {
         viewModelScope.launch {
             flowStore.load()
             flowEngine.start()
+            flowEngine.event(com.glow.player.flow.FlowTrigger.APP_START)
         }
+    }
+
+    private fun flowChanged() {
+        viewModelScope.launch(Dispatchers.IO) { com.glow.player.flow.FlowBackground.schedule(app) }
     }
 
     fun saveFlowRule(rule: com.glow.player.flow.FlowRule) {
         val list = flowStore.rules.value
         val next = if (list.any { it.id == rule.id }) list.map { if (it.id == rule.id) rule else it } else list + rule
-        viewModelScope.launch { flowStore.set(next) }
+        viewModelScope.launch { flowStore.set(next); flowChanged() }
     }
 
     fun deleteFlowRule(id: String) {
-        viewModelScope.launch { flowStore.set(flowStore.rules.value.filterNot { it.id == id }) }
+        viewModelScope.launch { flowStore.set(flowStore.rules.value.filterNot { it.id == id }); flowChanged() }
     }
 
     fun setFlowRuleEnabled(id: String, on: Boolean) {
-        viewModelScope.launch { flowStore.set(flowStore.rules.value.map { if (it.id == id) it.copy(enabled = on) else it }) }
+        viewModelScope.launch { flowStore.set(flowStore.rules.value.map { if (it.id == id) it.copy(enabled = on) else it }); flowChanged() }
+    }
+
+    fun setFlowGraphEnabled(id: String, on: Boolean) {
+        viewModelScope.launch { flowStore.setGraphs(flowStore.graphs.value.map { if (it.id == id) it.copy(enabled = on) else it }); flowChanged() }
+    }
+
+    fun deleteFlowGraph(id: String) {
+        viewModelScope.launch { flowStore.setGraphs(flowStore.graphs.value.filterNot { it.id == id }); flowChanged() }
+    }
+
+    /** Файл .glowflow: правила добавляются, схемы с тем же id заменяются. */
+    fun importFlow(uri: android.net.Uri) {
+        viewModelScope.launch {
+            val text = withContext(Dispatchers.IO) { runCatching { app.contentResolver.openInputStream(uri)?.use { String(it.readBytes(), Charsets.UTF_8) } }.getOrNull() }
+            val parsed = text?.let { t ->
+                runCatching { com.glow.player.flow.FlowStore.parse(t) to com.glow.player.flow.FlowStore.parseGraphs(t) }.getOrNull()
+            }
+            if (parsed == null || (parsed.first.isEmpty() && parsed.second.isEmpty())) { _messages.tryEmit("Это не файл Glow Flow"); return@launch }
+            val (rules, graphs) = parsed
+            flowStore.set(flowStore.rules.value + rules.filter { r -> flowStore.rules.value.none { it.id == r.id } })
+            val ids = graphs.map { it.id }.toSet()
+            flowStore.setGraphs(flowStore.graphs.value.filterNot { it.id in ids } + graphs)
+            flowChanged()
+            val newer = runCatching { org.json.JSONObject(text).optInt("v", 1) }.getOrDefault(1) > com.glow.player.flow.FlowSpec.FORMAT
+            _messages.tryEmit(if (newer) "Flow из новой версии Glow: часть правил может не работать" else "Добавлено: правил ${rules.size}, схем ${graphs.size}")
+        }
+    }
+
+    /** Экспорт всех правил и схем в .glowflow. */
+    fun exportFlow(uri: android.net.Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = runCatching {
+                app.contentResolver.openOutputStream(uri)?.use { it.write(com.glow.player.flow.FlowStore.encode(flowStore.rules.value, flowStore.graphs.value).toByteArray()) }
+            }.isSuccess
+            _messages.tryEmit(if (ok) "Glow Flow сохранён в файл" else "Не получилось сохранить файл")
+        }
+    }
+
+    /** Синхронизация: схемы с ПК (src = pc) заменяются целиком. null — у ПК нет схем, ничего не меняем. */
+    internal suspend fun applyPcFlow(text: String?) {
+        text ?: return
+        val graphs = runCatching { com.glow.player.flow.FlowStore.parseGraphs(text) }.getOrNull() ?: return
+        val mine = flowStore.graphs.value.filter { it.src != "pc" }
+        flowStore.setGraphs(mine + graphs.map { it.copy(src = "pc") })
+        flowChanged()
+    }
+
+    fun setFlowBackground(on: Boolean) {
+        updateLook { it.copy(flowBackground = on) }
+        viewModelScope.launch(Dispatchers.IO) { com.glow.player.flow.FlowBackground.setEnabled(app, on) }
+    }
+
+    /** Из уведомления фонового Flow: «r:<id>» или «g:<id>:<узел>». */
+    fun runFlowRef(ref: String) {
+        viewModelScope.launch {
+            if (flowStore.rules.value.isEmpty() && flowStore.graphs.value.isEmpty()) flowStore.load()
+            val p = ref.split(':')
+            when (p.getOrNull(0)) {
+                "r" -> flowStore.rules.value.firstOrNull { it.id == p.getOrNull(1) }?.let { runFlowRule(it) }
+                "g" -> flowStore.graphs.value.firstOrNull { it.id == p.getOrNull(1) }?.let { g -> g.node(p.getOrNull(2).orEmpty())?.let { runFlowGraph(g, it) } }
+            }
+        }
+    }
+
+    private suspend fun waitController() {
+        // Сразу после запуска плеер подключается не мгновенно.
+        var waited = 0
+        while (controller == null && waited < 50) { delay(100); waited++ }
+    }
+
+    /** Одно действие Flow (общая часть правил и схем). */
+    private suspend fun doFlowAction(action: com.glow.player.flow.FlowAction, arg: String) {
+        when (action) {
+            com.glow.player.flow.FlowAction.PLAY_PLAYLIST -> store.playlists.value.firstOrNull { it.id == arg || it.name.equals(arg.trim(), ignoreCase = true) }?.let { playPlaylist(it.id) }
+            com.glow.player.flow.FlowAction.PLAY_SMART -> (runCatching { SmartKind.valueOf(arg) }.getOrNull() ?: SmartKind.entries.firstOrNull { it.title.equals(arg.trim(), ignoreCase = true) })
+                ?.let { k -> smartTracks(k).takeIf { it.isNotEmpty() }?.let { play(it, 0) } }
+            com.glow.player.flow.FlowAction.SHUFFLE_ALL -> shuffleAll(tracks.value)
+            com.glow.player.flow.FlowAction.RESUME -> controller?.let { c ->
+                if (c.mediaItemCount > 0) { c.prepare(); c.play() }
+            }
+            com.glow.player.flow.FlowAction.PAUSE -> controller?.pause()
+            com.glow.player.flow.FlowAction.STYLE -> runCatching { com.glow.player.data.AppStyle.valueOf(arg) }.getOrNull()
+                ?.let { st -> updateSettings { it.copy(style = st, look = it.look.copy(themeId = "")) } }
+            com.glow.player.flow.FlowAction.VOLUME -> arg.toIntOrNull()?.let { p ->
+                val am = app.getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager
+                val max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
+                runCatching { am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, (max * p.coerceIn(0, 100) + 50) / 100, 0) }
+            }
+            com.glow.player.flow.FlowAction.SLEEP -> arg.toIntOrNull()?.let { setSleepTimer(it) }
+            com.glow.player.flow.FlowAction.NEXT -> next()
+            com.glow.player.flow.FlowAction.PREV -> previous()
+            com.glow.player.flow.FlowAction.NOTIFY -> _messages.tryEmit(arg.ifBlank { "Glow Flow" })
+            com.glow.player.flow.FlowAction.THEME -> customThemes.value.firstOrNull { it.id == arg || it.name.equals(arg.trim(), ignoreCase = true) }?.let { applyTheme(it.id) }
+            com.glow.player.flow.FlowAction.VIS_PRESET -> (com.glow.player.data.VisPreset.BUILT_IN).firstOrNull { it.name.equals(arg.trim(), ignoreCase = true) }
+                ?.let { vp -> updateLook { vp.applyTo(it) } }
+        }
     }
 
     /** Выполнить действия правила по порядку (и из движка, и по кнопке «Проверить»). */
     fun runFlowRule(rule: com.glow.player.flow.FlowRule) {
         if (rule.problem != null) { _messages.tryEmit("«${rule.name}»: ${rule.problem}"); return }
         viewModelScope.launch {
-            // Сразу после запуска плеер подключается не мгновенно.
-            var waited = 0
-            while (controller == null && waited < 50) { delay(100); waited++ }
+            waitController()
             for (s in rule.steps) {
-                when (s.action ?: continue) {
-                    com.glow.player.flow.FlowAction.PLAY_PLAYLIST -> playPlaylist(s.arg)
-                    com.glow.player.flow.FlowAction.PLAY_SMART -> runCatching { SmartKind.valueOf(s.arg) }.getOrNull()
-                        ?.let { k -> smartTracks(k).takeIf { it.isNotEmpty() }?.let { play(it, 0) } }
-                    com.glow.player.flow.FlowAction.SHUFFLE_ALL -> shuffleAll(tracks.value)
-                    com.glow.player.flow.FlowAction.RESUME -> controller?.let { c ->
-                        if (c.mediaItemCount > 0) { c.prepare(); c.play() }
-                    }
-                    com.glow.player.flow.FlowAction.PAUSE -> controller?.pause()
-                    com.glow.player.flow.FlowAction.STYLE -> runCatching { com.glow.player.data.AppStyle.valueOf(s.arg) }.getOrNull()
-                        ?.let { st -> updateSettings { it.copy(style = st, look = it.look.copy(themeId = "")) } }
-                    com.glow.player.flow.FlowAction.VOLUME -> s.arg.toIntOrNull()?.let { p ->
-                        val am = app.getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager
-                        val max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
-                        runCatching { am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, (max * p.coerceIn(0, 100) + 50) / 100, 0) }
-                    }
-                    com.glow.player.flow.FlowAction.SLEEP -> s.arg.toIntOrNull()?.let { setSleepTimer(it) }
-                }
+                doFlowAction(s.action ?: continue, s.arg)
                 delay(150)
             }
             _messages.tryEmit("Glow Flow: «${rule.name.ifBlank { "правило" }}»")
+        }
+    }
+
+    /** 2.0: обход схемы от узла «Когда»: условия ветвят, паузы ждут, не больше 64 узлов, без повторов. */
+    fun runFlowGraph(g: com.glow.player.flow.FlowGraph, start: com.glow.player.flow.FlowNode) {
+        if (g.problem != null) { _messages.tryEmit("«${g.name}»: ${g.problem}"); return }
+        viewModelScope.launch {
+            waitController()
+            val seen = HashSet<String>()
+            val queue = ArrayDeque(g.next(start.id))
+            var steps = 0
+            while (queue.isNotEmpty() && steps < 64) {
+                val n = queue.removeFirst()
+                if (!seen.add(n.id)) continue
+                steps++
+                when (n.kind) {
+                    "if" -> { queue.addAll(0, g.next(n.id, if (flowCondition(n.type, n.arg)) "yes" else "no")); continue }
+                    "wait" -> delay((n.arg.toIntOrNull() ?: 1).coerceIn(1, 3600) * 1000L)
+                    "do" -> runCatching { com.glow.player.flow.FlowAction.valueOf(n.type) }.getOrNull()?.let { doFlowAction(it, n.arg); delay(150) }
+                }
+                queue.addAll(0, g.next(n.id))
+            }
+            _messages.tryEmit("Glow Flow: «${g.name.ifBlank { "схема" }}»")
+        }
+    }
+
+    private fun flowCondition(type: String, arg: String): Boolean {
+        val c = java.util.Calendar.getInstance()
+        val am = app.getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager
+        val outs = runCatching { am.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS).toList() }.getOrDefault(emptyList())
+        val battery = app.getSystemService(android.content.Context.BATTERY_SERVICE) as android.os.BatteryManager
+        return when (runCatching { com.glow.player.flow.FlowCond.valueOf(type) }.getOrNull()) {
+            com.glow.player.flow.FlowCond.TIME_BETWEEN -> {
+                val p = arg.split('-')
+                val from = com.glow.player.flow.FlowEngine.timeOf(p.getOrNull(0).orEmpty())
+                val to = com.glow.player.flow.FlowEngine.timeOf(p.getOrNull(1).orEmpty())
+                val now = c.get(java.util.Calendar.HOUR_OF_DAY) * 60 + c.get(java.util.Calendar.MINUTE)
+                from >= 0 && to >= 0 && (if (from <= to) now in from..to else now >= from || now <= to)
+            }
+            com.glow.player.flow.FlowCond.DAYS -> (arg.toIntOrNull() ?: 127) and (1 shl ((c.get(java.util.Calendar.DAY_OF_WEEK) + 5) % 7)) != 0
+            com.glow.player.flow.FlowCond.PLAYING -> controller?.isPlaying == true
+            com.glow.player.flow.FlowCond.CHARGING -> battery.isCharging
+            com.glow.player.flow.FlowCond.HEADPHONES -> outs.any {
+                it.type in setOf(
+                    android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET, android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                    android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, android.media.AudioDeviceInfo.TYPE_USB_HEADSET, 26, 27,
+                )
+            }
+            com.glow.player.flow.FlowCond.DEVICE -> outs.any { it.productName?.toString().orEmpty().contains(arg.trim(), ignoreCase = true) }
+            com.glow.player.flow.FlowCond.BATTERY_BELOW -> battery.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) < (arg.toIntOrNull() ?: 20)
+            null -> false
         }
     }
 

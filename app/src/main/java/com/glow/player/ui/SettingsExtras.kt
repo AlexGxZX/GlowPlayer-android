@@ -192,6 +192,12 @@ fun ExtraSettings(settings: AppSettings, onChange: ((AppSettings) -> AppSettings
                 Divider()
                 LinkRow("Выключить автопоиск", null, a.onClearLyricsFolder)
             }
+            Divider()
+            SwitchRow(
+                "Доп. источники в интернете",
+                "Если LRCLIB и Cover Art Archive не нашли: тексты — lyrics.ovh, обложки — iTunes и Deezer. Только по нажатию «Найти»",
+                settings.look.moreSources,
+            ) { on -> onChange { it.copy(look = it.look.copy(moreSources = on)) } }
         }
 
     }

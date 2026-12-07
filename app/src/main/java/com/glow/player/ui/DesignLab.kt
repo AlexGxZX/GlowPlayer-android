@@ -336,6 +336,13 @@ private fun StepMaterials(th: CustomTheme, onChange: (CustomTheme) -> Unit) {
     OptionalChips(listOf(0f, 1f, 2f, 3f), th.outline, { if (it == 0f) "Нет" else "${it.toInt()} dp" }) { onChange(th.copy(outline = it)) }
     LabLabel("Глубина", "Тени, уровни и наклон при движении телефона")
     OptionalChips(listOf(true, false), th.depth, { if (it) "Вкл" else "Выкл" }) { onChange(th.copy(depth = it)) }
+    // 2.0: «фишки» стилей — частицы, фон плеера, стеклянное окно.
+    LabLabel("Частицы", "Форма огоньков вокруг обложки")
+    OptionalChips(com.glow.player.data.ParticleShape.entries, th.particles, { it.title }) { onChange(th.copy(particles = it)) }
+    LabLabel("Фон плеера стиля")
+    OptionalChips(com.glow.player.data.Backdrop.entries, th.backdrop, { it.title }) { onChange(th.copy(backdrop = it)) }
+    LabLabel("Окно вокруг плеера", "Для основ Material Glass и Glass")
+    OptionalChips(listOf(true, false), th.card, { if (it) "Вкл" else "Выкл" }) { onChange(th.copy(card = it)) }
 }
 
 @Composable
@@ -396,6 +403,16 @@ private fun StepScreens(th: CustomTheme, look: com.glow.player.data.Look, onChan
     LabLabel("Now Playing", "Вид экрана плеера из конструктора")
     val presets = PlayerPreset.BUILT_IN + look.presets + PlayerPreset.of("Как сейчас", look)
     ChoiceChips(listOf<PlayerPreset?>(null) + presets, th.player?.let { p -> presets.firstOrNull { it == p } ?: p }, { it?.name ?: "Не менять" }) { onChange(th.copy(player = it)) }
+    // 2.0: пресет можно донастроить прямо здесь — обложка, кнопки, полоска, формы, рамки, окно.
+    th.player?.let { p ->
+        var open by remember { mutableStateOf(false) }
+        Text(
+            if (open) "Свернуть настройку плеера" else "Настроить плеер подробно",
+            color = LocalUi.current.accentText, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(top = 8.dp).clickable { open = !open }.padding(vertical = 6.dp),
+        )
+        if (open) PresetEditor(p) { onChange(th.copy(player = it.copy(name = it.name.ifBlank { th.name }))) }
+    }
     Text(
         "Главная повторяет цвета, формы и материалы темы. Свою картинку фона плеера тема не переносит.",
         color = LocalUi.current.t.muted, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp),

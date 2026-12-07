@@ -161,7 +161,9 @@ fun FormPlayer(
         ) {
             FormTop(player, onClose, onMore)
             Spacer(Modifier.weight(0.3f))
-            when (spec.wrap) {
+            // 2.0: «окно» вокруг плеера Material Glass включается в настройках, по умолчанию его нет.
+            val wrap = if (spec.wrap == Wrap.GLASS && !ui.look.glassCard) Wrap.NONE else spec.wrap
+            when (wrap) {
                 Wrap.NONE -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) { inner() }
                 Wrap.CARD -> Column(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(t.surfaceStrong).padding(18.dp),

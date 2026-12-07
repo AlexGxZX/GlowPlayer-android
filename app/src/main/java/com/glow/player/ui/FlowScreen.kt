@@ -77,7 +77,10 @@ fun FlowScreen(vm: MainViewModel, onBack: () -> Unit) {
     val ui = LocalUi.current
     val t = ui.t
     val rules by vm.flowRules.collectAsStateWithLifecycle()
+    val graphs by vm.flowGraphs.collectAsStateWithLifecycle()
     var edit by remember { mutableStateOf<FlowRule?>(null) }
+    val importer = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) vm.importFlow(uri) }
+    val exporter = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json")) { uri -> if (uri != null) vm.exportFlow(uri) }
     val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val glass = ui.style == AppStyle.GLASS
@@ -87,7 +90,10 @@ fun FlowScreen(vm: MainViewModel, onBack: () -> Unit) {
         if (glass) GlassBackdrop(ui.accent) else AmbientBackdrop(ui.accent, ui.glow * 0.6f)
         val e = edit
         if (e != null) {
-            FlowEditor(vm, e, top, bottom, onClose = { edit = null })
+            val themes by vm.customThemes.collectAsStateWithLifecycle()
+            androidx.compose.runtime.CompositionLocalProvider(LocalFlowThemes provides themes.map { it.id to it.name }) {
+                FlowEditor(vm, e, top, bottom, onClose = { edit = null })
+            }
             return@Box
         }
         LazyColumn(
@@ -101,9 +107,16 @@ fun FlowScreen(vm: MainViewModel, onBack: () -> Unit) {
                     Text("Glow Flow", color = t.text, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
                 }
                 Text(
-                    "Когда → Сделать. Правила срабатывают, пока Glow запущен (открыт, свёрнут или играет).",
+                    "Когда → Сделать. Правила срабатывают, пока Glow запущен (открыт, свёрнут или играет). " +
+                        "Схемы из узлов рисуются в Glow на ПК и приходят сюда при синхронизации или файлом .glowflow.",
                     color = t.muted, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 10.dp, bottom = 14.dp),
                 )
+                FlowBackgroundCard(vm)
+            }
+            if (graphs.isNotEmpty()) {
+                item(key = "graphsHead") { Text("Схемы", color = t.text, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)) }
+                items(graphs, key = { "g" + it.id }) { g -> GraphCard(vm, g) }
+                item(key = "rulesHead") { Text("Правила", color = t.text, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 12.dp, bottom = 4.dp)) }
             }
             items(rules, key = { it.id }) { r ->
                 FlowCard(r, onClick = { edit = r }, onToggle = { vm.setFlowRuleEnabled(r.id, it) })
@@ -112,6 +125,11 @@ fun FlowScreen(vm: MainViewModel, onBack: () -> Unit) {
                 Spacer(Modifier.height(10.dp))
                 BigButton("Новое правило", Icons.Rounded.Add, primary = true, modifier = Modifier.fillMaxWidth()) {
                     edit = FlowRule(name = "Правило ${rules.size + 1}")
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    BigButton("Импорт", Icons.Rounded.Add, primary = false, modifier = Modifier.weight(1f)) { importer.launch(arrayOf("*/*")) }
+                    BigButton("Экспорт", Icons.Rounded.Add, primary = false, modifier = Modifier.weight(1f)) { exporter.launch("Glow.glowflow") }
                 }
                 if (rules.isEmpty()) {
                     Text("Примеры — нажми, чтобы добавить:", color = t.muted, fontSize = 13.sp, modifier = Modifier.padding(top = 18.dp, bottom = 6.dp))
@@ -235,6 +253,9 @@ private fun FlowEditor(vm: MainViewModel, start: FlowRule, top: androidx.compose
     }
 }
 
+/** Свои темы для действия «Своя тема» (id → имя). */
+private val LocalFlowThemes = androidx.compose.runtime.compositionLocalOf<List<Pair<String, String>>> { emptyList() }
+
 /** Проверка «ЧЧ:ММ» для редактора. */
 private object FlowEngineTime {
     fun ok(s: String) = com.glow.player.flow.FlowEngine.timeOf(s) >= 0
@@ -266,6 +287,16 @@ private fun StepCard(s: FlowStep, playlists: List<Pair<String, String>>, onArg: 
             FlowAction.SLEEP -> {
                 val opts = listOf(10, 15, 30, 45, 60, 90)
                 ChipRow(opts.map { "$it мин" }, opts.indexOf(s.arg.toIntOrNull() ?: -1)) { onArg(opts[it].toString()) }
+            }
+            FlowAction.NOTIFY -> FieldBox(s.arg, "Текст уведомления") { onArg(it.take(120)) }
+            FlowAction.THEME -> {
+                val themes = LocalFlowThemes.current
+                if (themes.isEmpty()) Text("Сначала создай тему в Design Lab", color = ui.accentText, fontSize = 12.sp)
+                else ChipRow(themes.map { it.second }, themes.indexOfFirst { it.first == s.arg }) { onArg(themes[it].first) }
+            }
+            FlowAction.VIS_PRESET -> {
+                val vp = com.glow.player.data.VisPreset.BUILT_IN
+                ChipRow(vp.map { it.name }, vp.indexOfFirst { it.name == s.arg }) { onArg(vp[it].name) }
             }
             else -> {}
         }
@@ -303,4 +334,75 @@ private fun FlowField(value: String, hint: String, onChange: (String) -> Unit) {
             cursorBrush = SolidColor(ui.accent), modifier = Modifier.fillMaxWidth(),
         )
     }
+}
+
+
+/** 2.0: работа при закрытом Glow — Bluetooth и время, через уведомление. */
+@Composable
+private fun FlowBackgroundCard(vm: MainViewModel) {
+    val ui = LocalUi.current
+    val t = ui.t
+    val settings by vm.settings.collectAsStateWithLifecycle()
+    val on = settings.look.flowBackground
+    val perm = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()) { vm.setFlowBackground(true) }
+    val shape = if (t.square) RoundedCornerShape(0.dp) else RoundedCornerShape(18.dp)
+    Column(Modifier.fillMaxWidth().padding(bottom = 8.dp).clip(shape).background(t.surface).border(1.dp, t.line, shape)) {
+        SwitchRow(
+            "Когда Glow закрыт",
+            "Bluetooth и время сработают и без открытого Glow: придёт уведомление, нажми — и правило выполнится. Наушники по проводу и зарядку Android закрытому приложению не сообщает.",
+            on,
+        ) { v ->
+            if (v && android.os.Build.VERSION.SDK_INT >= 31) {
+                perm.launch(buildList {
+                    add(android.Manifest.permission.BLUETOOTH_CONNECT)
+                    if (android.os.Build.VERSION.SDK_INT >= 33) add(android.Manifest.permission.POST_NOTIFICATIONS)
+                }.toTypedArray())
+            } else vm.setFlowBackground(v)
+        }
+    }
+}
+
+/** Схема с ПК: название, что внутри, вкл/выкл, проверка и удаление. Редактируется на ПК. */
+@Composable
+private fun GraphCard(vm: MainViewModel, g: com.glow.player.flow.FlowGraph) {
+    val ui = LocalUi.current
+    val t = ui.t
+    var open by remember { mutableStateOf(false) }
+    val shape = if (t.square) RoundedCornerShape(0.dp) else RoundedCornerShape(18.dp)
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = 5.dp).clip(shape).background(t.surface)
+            .border(1.dp, if (g.problem != null && g.enabled) ui.accent.copy(alpha = 0.6f) else t.line, shape)
+            .clickable { open = !open }.padding(horizontal = 16.dp, vertical = 12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(g.name.ifBlank { "Схема" }, color = t.text, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    g.problem ?: (if (g.src == "pc") "С ПК · " else "") + "узлов ${g.nodes.size} · " + g.starts.joinToString(", ") { it.label },
+                    color = if (g.problem != null) ui.accentText else t.muted, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            androidx.compose.material3.Switch(checked = g.enabled, onCheckedChange = { vm.setFlowGraphEnabled(g.id, it) })
+        }
+        if (open) {
+            // Схема по шагам: от каждого «Когда» — что идёт дальше (ветки «да/нет» с отступом).
+            g.starts.forEach { st -> GraphBranch(g, st, 0, HashSet()) }
+            Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                g.starts.firstOrNull()?.let { st -> BigButton("Проверить", Icons.Rounded.Add, primary = true, modifier = Modifier.weight(1f)) { vm.runFlowGraph(g, st) } }
+                BigButton("Удалить", Icons.Rounded.Close, primary = false, modifier = Modifier.weight(1f)) { vm.deleteFlowGraph(g.id) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GraphBranch(g: com.glow.player.flow.FlowGraph, n: com.glow.player.flow.FlowNode, depth: Int, seen: HashSet<String>) {
+    val t = LocalUi.current.t
+    if (!seen.add(n.id) || depth > 12) return
+    val mark = when (n.kind) { "when" -> "Когда"; "if" -> "Если"; "wait" -> "Ждать"; else -> "→" }
+    Text("$mark ${n.label}", color = if (n.known) t.text else LocalUi.current.accentText, fontSize = 13.sp, modifier = Modifier.padding(start = (depth * 14).dp, top = 4.dp))
+    if (n.kind == "if") {
+        g.next(n.id, "yes").forEach { Text("да:", color = t.muted, fontSize = 12.sp, modifier = Modifier.padding(start = ((depth + 1) * 14).dp)); GraphBranch(g, it, depth + 2, seen) }
+        g.next(n.id, "no").forEach { Text("нет:", color = t.muted, fontSize = 12.sp, modifier = Modifier.padding(start = ((depth + 1) * 14).dp)); GraphBranch(g, it, depth + 2, seen) }
+    } else g.next(n.id).forEach { GraphBranch(g, it, depth, seen) }
 }

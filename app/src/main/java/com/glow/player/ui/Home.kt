@@ -179,6 +179,7 @@ fun HomeFeed(
                             QuickTile("Профиль", "Статистика и отчёты", Modifier.weight(1f)) { onOpenStats() }
                         }
                     }
+                    else -> MoreWidget(w, vm, player, tracks, history, st.favorites)
                 }
                 Unit
             }
@@ -205,7 +206,25 @@ enum class HomeWidget(val title: String, val hint: String) {
     TREASURES("Забытые сокровища", "Любимое, которое давно не играло"),
     MOOD("Настроение", "Плитки настроений"),
     QUICK("Ещё", "Радио и профиль"),
+    // 2.0 — новые виджеты (для тех, кто обновился, появляются скрытыми: включить в «Изменить главную»).
+    CLOCK("Часы", "Время, дата и приветствие"),
+    FAVORITES("Избранное", "Сердечки одним рядом"),
+    NEW("Новое в медиатеке", "Последние добавленные треки"),
+    ARTISTS("Любимые исполнители", "Чаще всего за месяц"),
+    GENRES("Жанры", "Перемешать жанр одним нажатием"),
+    WEEK("Неделя", "Минуты прослушивания по дням"),
+    STREAK("Дни подряд", "Сколько дней подряд слушаешь музыку"),
+    ON_THIS_DAY("В этот день", "Что играло в этот день раньше"),
+    RANDOM_ALBUM("Случайный альбом", "Включить альбом наугад"),
+    SLEEP("Таймер сна", "Быстрый таймер на 15, 30, 60 минут"),
+    LIBRARY("Медиатека", "Треки, альбомы, исполнители, часы музыки"),
 }
+
+/** 2.0: виджеты, которые у обновившихся пользователей появляются скрытыми. */
+private val NEW_IN_20 = setOf(
+    HomeWidget.CLOCK, HomeWidget.FAVORITES, HomeWidget.NEW, HomeWidget.ARTISTS, HomeWidget.GENRES, HomeWidget.WEEK,
+    HomeWidget.STREAK, HomeWidget.ON_THIS_DAY, HomeWidget.RANDOM_ALBUM, HomeWidget.SLEEP, HomeWidget.LIBRARY,
+)
 
 /** Порядок и видимость из Look.home; новые виджеты (из будущих версий) добавляются в конец видимыми. */
 fun homeWidgets(home: List<String>): List<Pair<HomeWidget, Boolean>> {
@@ -214,7 +233,7 @@ fun homeWidgets(home: List<String>): List<Pair<HomeWidget, Boolean>> {
         val w = runCatching { HomeWidget.valueOf(k.removePrefix("-")) }.getOrNull() ?: return@forEach
         if (w !in seen) seen[w] = !k.startsWith("-")
     }
-    HomeWidget.entries.forEach { if (it !in seen) seen[it] = true }
+    HomeWidget.entries.forEach { if (it !in seen) seen[it] = it !in NEW_IN_20 }
     return seen.map { it.key to it.value }
 }
 
@@ -488,3 +507,167 @@ private data class HomeData(
     val treasures: List<Track> = emptyList(),
     val mixes: Map<TimeSlot, List<Track>> = emptyMap(),
 )
+
+
+// ---------------------------------------------------------------- 2.0: новые виджеты Dashboard
+
+@Composable
+private fun MoreWidget(w: HomeWidget, vm: MainViewModel, player: PlayerUi, tracks: List<Track>, history: List<PlayEvent>, favorites: Set<String>) {
+    val ui = LocalUi.current
+    val t = ui.t
+    val shape = if (t.square) RoundedCornerShape(0.dp) else RoundedCornerShape(20.dp)
+    val card = Modifier.fillMaxWidth().clip(shape).background(t.surface).border(1.dp, t.line, shape).padding(16.dp)
+    when (w) {
+        HomeWidget.CLOCK -> {
+            val now by androidx.compose.runtime.produceState(System.currentTimeMillis()) {
+                while (true) { value = System.currentTimeMillis(); kotlinx.coroutines.delay(20_000) }
+            }
+            val c = remember(now) { java.util.Calendar.getInstance().apply { timeInMillis = now } }
+            val h = c.get(java.util.Calendar.HOUR_OF_DAY)
+            val hello = when (h) { in 5..11 -> "Доброе утро"; in 12..17 -> "Добрый день"; in 18..22 -> "Добрый вечер"; else -> "Доброй ночи" }
+            Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                Text("%02d:%02d".format(h, c.get(java.util.Calendar.MINUTE)), color = t.text, fontSize = 52.sp, fontWeight = FontWeight.Black)
+                Text(hello + " · " + java.text.SimpleDateFormat("EEEE, d MMMM", java.util.Locale.getDefault()).format(java.util.Date(now)), color = t.muted, fontSize = 14.sp)
+            }
+        }
+        HomeWidget.FAVORITES -> {
+            val list = remember(tracks, favorites) { tracks.filter { it.id.toString() in favorites }.take(30) }
+            if (list.isNotEmpty()) {
+                HomeTitle("Избранное", action = "Перемешать") { vm.play(list.shuffled(), 0) }
+                CoverRow(list) { tr -> vm.play(list, list.indexOf(tr).coerceAtLeast(0)) }
+            }
+        }
+        HomeWidget.NEW -> {
+            val list = remember(tracks) { tracks.sortedByDescending { it.dateAdded }.take(20) }
+            if (list.isNotEmpty()) {
+                HomeTitle("Новое в медиатеке", action = "Слушать") { vm.play(list, 0) }
+                CoverRow(list) { tr -> vm.play(list, list.indexOf(tr).coerceAtLeast(0)) }
+            }
+        }
+        HomeWidget.ARTISTS -> {
+            val top = remember(history, tracks) {
+                val byId = tracks.associateBy { it.id }
+                val from = System.currentTimeMillis() - 30L * 24 * 3600_000
+                history.filter { it.at >= from }.mapNotNull { byId[it.trackId]?.artist?.takeIf { a -> a.isNotBlank() } }
+                    .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.take(8).map { it.key }
+            }
+            if (top.isNotEmpty()) {
+                HomeTitle("Любимые исполнители")
+                ChipFlow(top) { a -> tracks.filter { it.artist == a }.takeIf { it.isNotEmpty() }?.let { vm.play(it.shuffled(), 0) } }
+            }
+        }
+        HomeWidget.GENRES -> {
+            val genres = remember(tracks) {
+                tracks.mapNotNull { it.genre.trim().takeIf { g -> g.isNotBlank() } }.groupingBy { it }.eachCount()
+                    .entries.sortedByDescending { it.value }.take(12).map { it.key }
+            }
+            if (genres.isNotEmpty()) {
+                HomeTitle("Жанры")
+                ChipFlow(genres) { g -> tracks.filter { it.genre.trim() == g }.takeIf { it.isNotEmpty() }?.let { vm.play(it.shuffled(), 0) } }
+            }
+        }
+        HomeWidget.WEEK -> {
+            val days = remember(history, tracks) {
+                val byId = tracks.associateBy { it.id }
+                val c = java.util.Calendar.getInstance().apply { set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0) }
+                val today = c.timeInMillis
+                (6 downTo 0).map { back ->
+                    val from = today - back * 24L * 3600_000
+                    val to = from + 24L * 3600_000
+                    history.filter { it.at in from until to }.sumOf { byId[it.trackId]?.durationMs ?: 0L } / 60_000
+                }
+            }
+            HomeTitle("Неделя")
+            val max = (days.maxOrNull() ?: 0L).coerceAtLeast(1L)
+            Row(card.height(130.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+                days.forEachIndexed { i, m ->
+                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("$m", color = t.muted, fontSize = 10.sp)
+                        Box(
+                            Modifier.fillMaxWidth().height((70f * m / max).coerceAtLeast(3f).dp).clip(RoundedCornerShape(6.dp))
+                                .background(if (i == 6) ui.accentText else ui.accentText.copy(alpha = 0.45f)),
+                        )
+                    }
+                }
+            }
+        }
+        HomeWidget.STREAK -> {
+            val streak = remember(history) {
+                val day = 24L * 3600_000
+                val tz = java.util.TimeZone.getDefault()
+                val days = history.map { (it.at + tz.getOffset(it.at)) / day }.toSet()
+                val now = System.currentTimeMillis()
+                var d = (now + tz.getOffset(now)) / day
+                if (d !in days) d -= 1
+                var n = 0
+                while (d in days) { n++; d-- }
+                n
+            }
+            HomeTitle("Дни подряд")
+            Row(card, verticalAlignment = Alignment.CenterVertically) {
+                Text("$streak", color = ui.accentText, fontSize = 34.sp, fontWeight = FontWeight.ExtraBold)
+                Text(
+                    if (streak == 0) "Включи что-нибудь — начнём серию" else "дней подряд с музыкой",
+                    color = t.muted, fontSize = 14.sp, modifier = Modifier.padding(start = 12.dp),
+                )
+            }
+        }
+        HomeWidget.ON_THIS_DAY -> {
+            val list = remember(history, tracks) {
+                val byId = tracks.associateBy { it.id }
+                val now = java.util.Calendar.getInstance()
+                val dom = now.get(java.util.Calendar.DAY_OF_MONTH)
+                val c = java.util.Calendar.getInstance()
+                val monthAgo = System.currentTimeMillis() - 25L * 24 * 3600_000
+                history.filter { e ->
+                    e.at < monthAgo && run { c.timeInMillis = e.at; c.get(java.util.Calendar.DAY_OF_MONTH) == dom }
+                }.mapNotNull { byId[it.trackId] }.distinctBy { it.id }.take(20)
+            }
+            if (list.isNotEmpty()) {
+                HomeTitle("В этот день", action = "Слушать") { vm.play(list, 0) }
+                CoverRow(list) { tr -> vm.play(list, list.indexOf(tr).coerceAtLeast(0)) }
+            }
+        }
+        HomeWidget.RANDOM_ALBUM -> {
+            HomeTitle("Случайный альбом")
+            QuickTile("Наугад", "Включить альбом целиком", Modifier.fillMaxWidth(), enabled = tracks.isNotEmpty()) {
+                val albums = tracks.filter { it.album.isNotBlank() }.groupBy { it.album to it.folderPath }.values.filter { it.size >= 3 }
+                albums.randomOrNull()?.sortedWith(compareBy({ it.disc }, { it.trackInDisc }))?.let { vm.play(it, 0) }
+            }
+        }
+        HomeWidget.SLEEP -> {
+            HomeTitle("Таймер сна")
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                listOf(15, 30, 60).forEach { m -> QuickTile("$m", "минут", Modifier.weight(1f)) { vm.setSleepTimer(m) } }
+                QuickTile("Выкл", if (player.sleepAt != null) "сейчас вкл" else "нет", Modifier.weight(1f), enabled = player.sleepAt != null) { vm.setSleepTimer(null) }
+            }
+        }
+        HomeWidget.LIBRARY -> {
+            val st = remember(tracks) {
+                listOf(
+                    tracks.size to "треков",
+                    tracks.map { it.album to it.folderPath }.distinct().size to "альбомов",
+                    tracks.map { it.artist }.filter { it.isNotBlank() }.distinct().size to "исполнителей",
+                    (tracks.sumOf { it.durationMs } / 3_600_000).toInt() to "часов",
+                )
+            }
+            HomeTitle("Медиатека")
+            Row(card, horizontalArrangement = Arrangement.SpaceBetween) {
+                st.forEach { (n, label) ->
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("$n", color = t.text, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+                        Text(label, color = t.muted, fontSize = 11.sp)
+                    }
+                }
+            }
+        }
+        else -> Unit
+    }
+}
+
+@Composable
+private fun ChipFlow(labels: List<String>, onClick: (String) -> Unit) {
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(labels, key = { it }) { l -> FilterChip(l, false) { onClick(l) } }
+    }
+}

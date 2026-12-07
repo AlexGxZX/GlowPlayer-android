@@ -1017,11 +1017,12 @@ private fun GlassPlayer(
             }
             Spacer(Modifier.weight(1f))
 
+            // 2.0: стеклянное «окно» под кнопками — по желанию (Настройки → Плеер), по умолчанию его нет.
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .glass(RoundedCornerShape(32.dp), 0.10f)
-                    .padding(horizontal = 20.dp, vertical = 18.dp),
+                    .then(if (ui.look.glassCard) Modifier.glass(RoundedCornerShape(32.dp), 0.10f) else Modifier)
+                    .padding(horizontal = if (ui.look.glassCard) 20.dp else 4.dp, vertical = 18.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {

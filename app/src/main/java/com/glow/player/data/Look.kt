@@ -15,10 +15,10 @@ import java.util.UUID
  * который хранится в настройках одной JSON-строкой.
  */
 
-enum class CoverShape(val title: String) { SQUARE("Квадрат"), ROUNDED("Скруглённая"), CIRCLE("Круг"), VINYL("Пластинка"), EARS("С ушками") }
-enum class ProgressKind(val title: String) { LINE("Линия"), WAVE("Волна"), DOTS("Точки"), PAW("Лапка"), SYMBOL("Свой символ") }
+enum class CoverShape(val title: String) { SQUARE("Квадрат"), ROUNDED("Скруглённая"), CIRCLE("Круг"), VINYL("Пластинка"), EARS("С ушками"), BLOB("Капля"), ARCH("Арка"), HEX("Шестиугольник"), SQUIRCLE("Сквиркл") }
+enum class ProgressKind(val title: String) { LINE("Линия"), WAVE("Волна"), DOTS("Точки"), PAW("Лапка"), SYMBOL("Свой символ"), BAR("Толстая"), SEGMENTS("Сегменты"), GLOW("Светящаяся"), BLOCKS("Точечный дисплей") }
 enum class SideButton(val title: String) { SHUFFLE("Перемешать"), REPEAT("Повтор"), LIKE("Избранное"), QUEUE("Очередь"), LYRICS("Текст"), NONE("Ничего") }
-enum class PlayerBg(val title: String) { STYLE("Как в стиле"), IMAGE("Своя картинка"), BLUR("Размытая обложка"), GRADIENT("Градиент") }
+enum class PlayerBg(val title: String) { STYLE("Как в стиле"), IMAGE("Своя картинка"), BLUR("Размытая обложка"), GRADIENT("Градиент"), LIGHTS("Световые пятна"), WAVES("Жидкие волны"), PARTICLES("Частицы") }
 enum class ListDensity(val title: String, val scale: Float) { COMPACT("Компактно", 0.8f), NORMAL("Обычно", 1f), LARGE("Крупно", 1.22f) }
 enum class RowKind(val title: String) { COVER("С обложкой"), NUMBER("С номером"), PLAIN("Без обложек"), TILE("Плитка") }
 enum class MarkKind(val title: String) { AUTO("Как в стиле"), BARS("Столбики"), STARS("Созвездие"), DOT("Точка"), NOTE("Нотка") }
@@ -133,6 +133,14 @@ data class Look(
     val autoSync: Boolean = true,
     /** 1.14: Dashboard — порядок виджетов главной; «-» в начале — скрыт. */
     val home: List<String> = DEFAULT_HOME,
+    /** 2.0: раскладка и формы своего плеера (.glowplayer v2). */
+    val pstyle: PlayerStyle = PlayerStyle(),
+    /** 2.0: «окно» вокруг плеера в стилях Material Glass и Glass. */
+    val glassCard: Boolean = false,
+    /** 2.0: схемы Flow работают и при закрытом Glow. */
+    val flowBackground: Boolean = false,
+    /** 2.0: доп. источники текстов (lyrics.ovh) и обложек (iTunes, Deezer). */
+    val moreSources: Boolean = true,
 ) {
     val visibleBlocks: List<PlayerBlock>
         get() = blocks.filterNot { it.startsWith("-") }.mapNotNull { runCatching { PlayerBlock.valueOf(it) }.getOrNull() }
@@ -154,6 +162,8 @@ data class Look(
         put("csz", coverSize); put("tc", titleCenter)
         put("vmd", visMode.name); put("vpl", visPalette.name); put("vse", visSens.toDouble()); put("vsm", visSmooth.toDouble()); put("vco", visCover); put("asy", autoSync)
         put("home", home.joinToString(","))
+        put("pst", pstyle.toJson().also { o -> pstyle.pc.takeIf { it.isNotBlank() }?.let { runCatching { o.put("pc", JSONObject(it)) } } })
+        put("gc", glassCard); put("fbg", flowBackground); put("mos", moreSources)
         put("pp", JSONArray().apply { presets.forEach { put(it.toJson()) } })
     }.toString()
 
@@ -216,7 +226,7 @@ data class Look(
                     coverScheme = o.optBoolean("cvs"),
                     depth = o.optBoolean("dep"),
                     albumAnim = o.enum("aa", d.albumAnim),
-                    coverSize = o.optInt("csz", d.coverSize).coerceIn(50, 100),
+                    coverSize = o.optInt("csz", d.coverSize).coerceIn(40, 100),
                     titleCenter = o.optBoolean("tc"),
                     visMode = o.enum("vmd", d.visMode),
                     visPalette = o.enum("vpl", d.visPalette),
@@ -225,6 +235,10 @@ data class Look(
                     visCover = o.optBoolean("vco", true),
                     autoSync = o.optBoolean("asy", true),
                     home = o.optString("home").split(',').filter { it.isNotBlank() }.ifEmpty { d.home },
+                    pstyle = o.optJSONObject("pst")?.let { PlayerStyle.fromJson(it, it.optJSONObject("pc")) } ?: d.pstyle,
+                    glassCard = o.optBoolean("gc"),
+                    flowBackground = o.optBoolean("fbg"),
+                    moreSources = o.optBoolean("mos", true),
                     presets = o.optJSONArray("pp")?.let { a -> (0 until a.length()).mapNotNull { i -> PlayerPreset.fromJson(a.optJSONObject(i)) } } ?: emptyList(),
                 )
             }.getOrDefault(Look())
@@ -248,9 +262,12 @@ data class PlayerPreset(
     val coverSize: Int = 88,
     val titleCenter: Boolean = false,
     val albumAnim: AlbumAnim = AlbumAnim.DEPTH,
+    /** 2.0: раздел "layout" (+ "pc"). */
+    val style: PlayerStyle = PlayerStyle(),
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("glow", "player-preset").put("v", VERSION).put("name", name)
+        .put("layout", style.toJson()).also { o -> style.pc.takeIf { it.isNotBlank() }?.let { runCatching { o.put("pc", JSONObject(it)) } } }
         .put("blocks", blocks.joinToString(",")).put("cs", coverShape.name).put("pr", progress.name).put("sym", symbol)
         .put("lb", leftBtn.name).put("rb", rightBtn.name).put("pbg", playerBg.name)
         .put("csz", coverSize).put("tc", titleCenter).put("aa", albumAnim.name)
@@ -259,16 +276,17 @@ data class PlayerPreset(
     fun applyTo(l: Look): Look = l.copy(
         customPlayer = true, blocks = blocks, coverShape = coverShape, progress = progress, symbol = symbol,
         leftBtn = leftBtn, rightBtn = rightBtn, playerBg = playerBg, coverSize = coverSize, titleCenter = titleCenter, albumAnim = albumAnim,
+        pstyle = style,
     )
 
     fun same(l: Look): Boolean = l.customPlayer && applyTo(l) == l
 
     companion object {
-        const val VERSION = 1
+        const val VERSION = 2
 
         fun of(name: String, l: Look) = PlayerPreset(
             name, l.blocks, l.coverShape, l.progress, l.symbol, l.leftBtn, l.rightBtn,
-            if (l.playerBg == PlayerBg.IMAGE) PlayerBg.STYLE else l.playerBg, l.coverSize, l.titleCenter, l.albumAnim,
+            if (l.playerBg == PlayerBg.IMAGE) PlayerBg.STYLE else l.playerBg, l.coverSize, l.titleCenter, l.albumAnim, l.pstyle,
         )
 
         private inline fun <reified E : Enum<E>> JSONObject.enum(key: String, def: E): E =
@@ -290,9 +308,10 @@ data class PlayerPreset(
                 leftBtn = o.enum("lb", d.leftBtn),
                 rightBtn = o.enum("rb", d.rightBtn),
                 playerBg = o.enum("pbg", d.playerBg).let { if (it == PlayerBg.IMAGE) PlayerBg.STYLE else it },
-                coverSize = o.optInt("csz", d.coverSize).coerceIn(50, 100),
+                coverSize = o.optInt("csz", d.coverSize).coerceIn(40, 100),
                 titleCenter = o.optBoolean("tc"),
                 albumAnim = o.enum("aa", d.albumAnim),
+                style = PlayerStyle.fromJson(o.optJSONObject("layout"), o.optJSONObject("pc")),
             )
         }
 
@@ -370,6 +389,10 @@ data class CustomTheme(
     val animations: Boolean? = null,
     /** 1.12: вид экрана плеера. null — не менять. */
     val player: PlayerPreset? = null,
+    /** 2.0 (v3, раздел fx): форма частиц, фон плеера, «окно» Glass-стилей. null — не менять. */
+    val particles: ParticleShape? = null,
+    val backdrop: Backdrop? = null,
+    val card: Boolean? = null,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("glow", "theme"); put("v", FORMAT)
@@ -394,6 +417,9 @@ data class CustomTheme(
             beat?.let { put("beat", it.toDouble()) }; animations?.let { put("animations", it) }
         })
         player?.let { put("player", it.toJson()) }
+        put("fx", JSONObject().apply {
+            particles?.let { put("particles", it.name) }; backdrop?.let { put("backdrop", it.name) }; card?.let { put("card", if (it) "ON" else "OFF") }
+        })
     }
 
     /** Короткий код темы для обмена (base64 от JSON). */
@@ -409,15 +435,18 @@ data class CustomTheme(
         beat?.let { l = l.copy(beat = it) }
         depth?.let { l = l.copy(depth = it) }
         player?.let { l = it.applyTo(l) }
+        card?.let { l = l.copy(glassCard = it) }
         return s.copy(
             style = base, look = l,
+            particleShape = particles ?: s.particleShape,
+            backdrop = backdrop ?: s.backdrop,
             font = font?.takeIf { it != FontChoice.CUSTOM } ?: s.font,
             animations = animations ?: s.animations,
         )
     }
 
     companion object {
-        const val FORMAT = 2
+        const val FORMAT = 3
 
         private fun hex(v: Int) = "#" + Integer.toHexString(v).uppercase().padStart(8, '0')
 
@@ -466,6 +495,9 @@ data class CustomTheme(
                 beat = mot.floatOrNull("beat", 0f..2f),
                 animations = mot.boolOrNull("animations"),
                 player = o.optJSONObject("player")?.let { PlayerPreset.fromJson(it) },
+                particles = o.optJSONObject("fx").enumOrNull<ParticleShape>("particles"),
+                backdrop = o.optJSONObject("fx").enumOrNull<Backdrop>("backdrop"),
+                card = o.optJSONObject("fx")?.optString("card")?.let { when (it) { "ON" -> true; "OFF" -> false; else -> null } },
             )
         }
 

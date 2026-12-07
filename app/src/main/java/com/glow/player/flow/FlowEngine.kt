@@ -30,6 +30,9 @@ class FlowEngine(
     private val scope: CoroutineScope,
     private val rules: () -> List<FlowRule>,
     private val run: (FlowRule, String) -> Unit,
+    /** 2.0: схемы из узлов и их запуск с конкретного узла «Когда». */
+    private val graphs: () -> List<FlowGraph> = { emptyList() },
+    private val runGraph: (FlowGraph, FlowNode, String) -> Unit = { _, _, _ -> },
 ) {
     private val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val main = Handler(Looper.getMainLooper())
@@ -54,6 +57,7 @@ class FlowEngine(
     fun start() {
         if (startedAt != 0L) return
         startedAt = SystemClock.elapsedRealtime()
+        alive = true
         // При регистрации система сразу присылает уже подключённые устройства — их отсекаем по времени.
         audio.registerAudioDeviceCallback(deviceCallback, main)
         ContextCompat.registerReceiver(
@@ -78,6 +82,7 @@ class FlowEngine(
     fun stop() {
         if (startedAt == 0L) return
         startedAt = 0L
+        alive = false
         runCatching { audio.unregisterAudioDeviceCallback(deviceCallback) }
         runCatching { context.unregisterReceiver(power) }
         timeJob?.cancel()
@@ -103,13 +108,35 @@ class FlowEngine(
         val day = (c.get(Calendar.DAY_OF_WEEK) + 5) % 7
         rules().filter { it.runnable && it.triggerKind == FlowTrigger.TIME && it.dayOn(day) && timeOf(it.arg) == minute }
             .forEach { launch(it, "время ${it.arg}") }
+        graphs().filter { it.runnable }.forEach { g ->
+            g.starts.filter { it.type == FlowTrigger.TIME.name && timeOf(it.arg) == minute }.forEach { launchGraph(g, it, "время ${it.arg}") }
+        }
+    }
+
+    /** 2.0: события самого Glow (открыли, началась музыка, сменился трек). */
+    fun event(kind: FlowTrigger) {
+        if (startedAt == 0L) return
+        fire(kind, "")
     }
 
     private fun fire(kind: FlowTrigger, device: String) {
-        rules().filter { r ->
-            r.runnable && r.triggerKind == kind &&
-                (r.arg.isBlank() || kind !in setOf(FlowTrigger.BT_ON, FlowTrigger.BT_OFF) || device.contains(r.arg.trim(), ignoreCase = true))
-        }.forEach { launch(it, if (device.isBlank()) kind.title else "${kind.title}: $device") }
+        val why = if (device.isBlank()) kind.title else "${kind.title}: $device"
+        rules().filter { r -> r.runnable && r.triggerKind == kind && matches(kind, r.arg, device) }.forEach { launch(it, why) }
+        graphs().filter { it.runnable }.forEach { g ->
+            g.starts.filter { it.type == kind.name && matches(kind, it.arg, device) }.forEach { launchGraph(g, it, why) }
+        }
+    }
+
+    private fun matches(kind: FlowTrigger, arg: String, device: String) =
+        arg.isBlank() || kind !in setOf(FlowTrigger.BT_ON, FlowTrigger.BT_OFF) || device.contains(arg.trim(), ignoreCase = true)
+
+    private fun launchGraph(g: FlowGraph, start: FlowNode, why: String) {
+        val key = "g:${g.id}:${start.id}"
+        val now = SystemClock.elapsedRealtime()
+        if (now - (lastFired[key] ?: -10_000L) < 5_000) return
+        lastFired[key] = now
+        Diag.log("flow", "схема «${g.name}» ← $why")
+        runGraph(g, start, why)
     }
 
     private fun launch(rule: FlowRule, why: String) {
@@ -122,6 +149,9 @@ class FlowEngine(
     }
 
     companion object {
+        /** Движок жив в этом процессе — фоновый приёмник тогда ничего не делает (иначе сработает дважды). */
+        @Volatile var alive = false
+
         /** «ЧЧ:ММ» → минута суток или -1. */
         fun timeOf(s: String): Int {
             val p = s.trim().split(':')

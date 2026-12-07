@@ -328,6 +328,10 @@ fun SettingsScreen(
                 SwitchRow("Перемешать и повтор", "Кнопки по краям от управления", settings.showShuffleRepeat) { on -> onChange { it.copy(showShuffleRepeat = on) } }
                 Divider()
                 SwitchRow("Кнопка «Очередь»", "Внизу экрана плеера", settings.showQueueButton) { on -> onChange { it.copy(showQueueButton = on) } }
+                if (settings.style == AppStyle.MATERIAL_GLASS || settings.style == AppStyle.GLASS) {
+                    Divider()
+                    SwitchRow("Окно вокруг плеера", "Стеклянная панель под названием и кнопками", settings.look.glassCard) { on -> onChange { it.copy(look = it.look.copy(glassCard = on)) } }
+                }
             }
 
             } }

@@ -54,6 +54,7 @@ class MainActivity : ComponentActivity() {
         val interesting = intent.getBooleanExtra(AlarmScheduler.EXTRA_ALARM, false) ||
             intent.action == android.provider.MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH ||
             intent.hasExtra(IntentBus.EXTRA_PLAYLIST) ||
+            intent.hasExtra(com.glow.player.flow.FlowBackground.EXTRA_FLOW) ||
             intent.getBooleanExtra(IntentBus.EXTRA_OPEN_PLAYER, false) ||
             intent.data?.scheme == "glow"
         if (interesting) IntentBus.pending.value = intent

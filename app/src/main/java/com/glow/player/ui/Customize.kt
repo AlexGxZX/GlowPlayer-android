@@ -430,7 +430,7 @@ fun PlayerBuilderScreen(vm: MainViewModel, onBack: () -> Unit, onPreview: () -> 
                         ChoiceChips(CoverShape.entries, look.coverShape, { it.title }) { v -> vm.updateLook { it.copy(coverShape = v) } }
                         Spacer(Modifier.height(12.dp))
                         Text("Размер обложки: ${look.coverSize}%", color = t.text, fontSize = 13.sp)
-                        AccentSlider(look.coverSize / 100f, 0.5f..1f) { v -> vm.updateLook { it.copy(coverSize = (v * 100).roundToInt().coerceIn(50, 100)) } }
+                        AccentSlider(look.coverSize / 100f, 0.4f..1f) { v -> vm.updateLook { it.copy(coverSize = (v * 100).roundToInt().coerceIn(40, 100)) } }
                     }
                     Divider()
                     SwitchRow("Название по центру", "Название и исполнитель посередине экрана", look.titleCenter) { on -> vm.updateLook { it.copy(titleCenter = on) } }
@@ -468,6 +468,12 @@ fun PlayerBuilderScreen(vm: MainViewModel, onBack: () -> Unit, onPreview: () -> 
                             "«Своя картинка» — отдельно от фона медиатеки; затемнение и размытие берутся из «Своего фона».",
                             color = t.muted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp),
                         )
+                    }
+                }
+                SectionLabel("Расположение и формы")
+                Card {
+                    Column(Modifier.padding(16.dp)) {
+                        PlayerStyleEditor(look.pstyle) { v -> vm.updateLook { it.copy(pstyle = v) } }
                     }
                 }
                 Spacer(Modifier.height(30.dp))

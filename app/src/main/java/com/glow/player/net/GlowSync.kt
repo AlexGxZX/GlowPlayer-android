@@ -144,7 +144,12 @@ class GlowSync(
                 .put("platform", "android")
                 .put("version", version())
             val hello = request("POST", "/pair", body.toString().toByteArray())
-            val lib = RTrack.listFromJson(String(requestRaw("GET", "/library"), Charsets.UTF_8))
+            val raw = String(requestRaw("GET", "/library"), Charsets.UTF_8)
+            val lib = RTrack.listFromJson(raw)
+            // 2.0: «Отложенные» на ПК — такие же файлы на телефоне прячем из медиатеки.
+            runCatching { JSONObject(raw).optJSONArray("shelf") }.getOrNull()?.let { a ->
+                Shelf.set(context, (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let { Shelf.key(it.optString("name"), it.optLong("size")) } }.toSet())
+            }
             hello to lib
         }.onSuccess { (hello, lib) ->
             _pcLibrary.value = lib
@@ -312,6 +317,9 @@ class GlowSync(
 
     /** Данные ПК (история, оценки, избранное, плейлисты). */
     fun pcData(): String = String(requestRaw("GET", "/data"), Charsets.UTF_8)
+
+    /** 2.0: схемы Glow Flow с ПК (docs/GLOWFLOW.md). null — у ПК их нет или ПК старый. */
+    fun pcFlow(): String? = runCatching { String(requestRaw("GET", "/flow"), Charsets.UTF_8) }.getOrNull()?.takeIf { it.isNotBlank() }
 
     /** Отправить свои данные на ПК; ответ — итог слияния там. */
     fun sendData(doc: String): JSONObject = request("POST", "/data", doc.toByteArray(Charsets.UTF_8))
@@ -681,5 +689,22 @@ class GlowSync(
             }
             return t
         }
+    }
+}
+
+/** 2.0: файлы из «Отложенных» на ПК (имя + размер). Такие же файлы телефона не показываются в медиатеке. */
+object Shelf {
+    val keys = MutableStateFlow<Set<String>>(emptySet())
+
+    fun key(name: String, size: Long) = name.lowercase() + "|" + size
+
+    fun load(context: Context) {
+        keys.value = context.getSharedPreferences("glow_sync", Context.MODE_PRIVATE).getStringSet("shelf", emptySet())?.toSet() ?: emptySet()
+    }
+
+    fun set(context: Context, v: Set<String>) {
+        if (v == keys.value) return
+        context.getSharedPreferences("glow_sync", Context.MODE_PRIVATE).edit().putStringSet("shelf", v).apply()
+        keys.value = v
     }
 }
