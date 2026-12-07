@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
@@ -123,10 +124,16 @@ fun AlbumScreen(
     val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val glass = ui.style == AppStyle.GLASS
 
+    // 1.14: прокрутка сохраняется при уходе в плеер, при возврате виден играющий трек.
+    val listState = rememberLazyListState()
+    val ids = remember(list) { list.map { it.id } }
+    KeepCurrentInView(listState, ids, player.current?.id, base = 1 + if (albums.size > 1) 1 else 0)
+
     Box(Modifier.fillMaxSize()) {
         if (glass) GlassBackdrop(ui.accent) else AmbientBackdrop(ui.accent, ui.glow * 0.7f)
         LazyColumn(
             Modifier.fillMaxSize(),
+            state = listState,
             contentPadding = PaddingValues(
                 start = 20.dp, end = 20.dp, top = top + 12.dp,
                 bottom = bottom + if (player.current != null) BottomInset + 20.dp else 40.dp,

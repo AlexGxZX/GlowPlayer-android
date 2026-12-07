@@ -134,6 +134,8 @@ fun LibraryScreen(
     onDeleteTracks: (List<Track>) -> Unit = {},
     /** 1.10: нажатие на альбом, исполнителя, жанр или папку открывает их экран. */
     onOpenGroup: (String) -> Unit = {},
+    /** 1.14: экран правил Glow Flow (виджет на главной). */
+    onOpenFlow: () -> Unit = {},
 ) {
     val ui = LocalUi.current
     val t = ui.t
@@ -235,6 +237,9 @@ fun LibraryScreen(
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     // Стеклянная шапка появляется, когда крупный заголовок уехал за экран.
     val scrolled by remember { androidx.compose.runtime.derivedStateOf { listState.firstVisibleItemIndex > 0 } }
+    // 1.14: при возврате на экран и смене трека — показать играющий трек (не в плитке).
+    val trackIds = remember(list, isTrackTab) { if (isTrackTab) list.map { it.id } else emptyList() }
+    KeepCurrentInView(listState, trackIds, currentId, enabled = isTrackTab && !homeFeed && ui.look.rowKind != com.glow.player.data.RowKind.TILE)
 
     Box(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize().then(if (blur) Modifier.hazeSource(haze) else Modifier)) {
@@ -367,7 +372,7 @@ fun LibraryScreen(
                     HomeFeed(
                         vm = vm, player = player, tracks = tracks, history = history, skips = skips,
                         moodCounts = moodCounts, analyzed = analyzed, onOpenMood = onOpenMood,
-                        onOpenPlayer = onOpenPlayer, onOpenStats = onOpenStats,
+                        onOpenPlayer = onOpenPlayer, onOpenStats = onOpenStats, onOpenFlow = onOpenFlow,
                     )
                 }
                 // Плитка: по две крупные обложки в ряд.

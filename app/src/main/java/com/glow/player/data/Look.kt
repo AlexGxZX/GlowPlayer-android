@@ -131,6 +131,8 @@ data class Look(
     val visCover: Boolean = true,
     /** 1.13: синхронизация с ПК сама, без открытия экрана. */
     val autoSync: Boolean = true,
+    /** 1.14: Dashboard — порядок виджетов главной; «-» в начале — скрыт. */
+    val home: List<String> = DEFAULT_HOME,
 ) {
     val visibleBlocks: List<PlayerBlock>
         get() = blocks.filterNot { it.startsWith("-") }.mapNotNull { runCatching { PlayerBlock.valueOf(it) }.getOrNull() }
@@ -151,10 +153,12 @@ data class Look(
         put("cvs", coverScheme); put("dep", depth); put("aa", albumAnim.name)
         put("csz", coverSize); put("tc", titleCenter)
         put("vmd", visMode.name); put("vpl", visPalette.name); put("vse", visSens.toDouble()); put("vsm", visSmooth.toDouble()); put("vco", visCover); put("asy", autoSync)
+        put("home", home.joinToString(","))
         put("pp", JSONArray().apply { presets.forEach { put(it.toJson()) } })
     }.toString()
 
     companion object {
+        val DEFAULT_HOME = listOf("CONTINUE", "MIXES", "RECENT", "FLOW", "TODAY", "PLAYLISTS", "TREASURES", "MOOD", "QUICK")
         val DEFAULT_BLOCKS = listOf("COVER", "TITLE", "WAVE", "PROGRESS", "CONTROLS", "LINKS", "-TECH", "-NEXT")
         val DEFAULT_SLOTS = listOf(
             ScheduleSlot("Утро", 6, AppStyle.MONET_LIGHT.name, ThemeMode.STYLE),
@@ -220,6 +224,7 @@ data class Look(
                     visSmooth = o.optDouble("vsm", 0.6).toFloat().coerceIn(0f, 1f),
                     visCover = o.optBoolean("vco", true),
                     autoSync = o.optBoolean("asy", true),
+                    home = o.optString("home").split(',').filter { it.isNotBlank() }.ifEmpty { d.home },
                     presets = o.optJSONArray("pp")?.let { a -> (0 until a.length()).mapNotNull { i -> PlayerPreset.fromJson(a.optJSONObject(i)) } } ?: emptyList(),
                 )
             }.getOrDefault(Look())

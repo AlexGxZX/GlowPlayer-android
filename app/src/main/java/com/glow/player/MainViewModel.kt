@@ -2596,7 +2596,67 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         c.prepare()
     }
 
+    // ---------- 1.14: Glow Flow ----------
+
+    private val flowStore = com.glow.player.flow.FlowStore(app)
+    val flowRules: StateFlow<List<com.glow.player.flow.FlowRule>> = flowStore.rules
+    private val flowEngine = com.glow.player.flow.FlowEngine(app, viewModelScope, { flowStore.rules.value }) { rule, _ -> runFlowRule(rule) }
+
+    init {
+        viewModelScope.launch {
+            flowStore.load()
+            flowEngine.start()
+        }
+    }
+
+    fun saveFlowRule(rule: com.glow.player.flow.FlowRule) {
+        val list = flowStore.rules.value
+        val next = if (list.any { it.id == rule.id }) list.map { if (it.id == rule.id) rule else it } else list + rule
+        viewModelScope.launch { flowStore.set(next) }
+    }
+
+    fun deleteFlowRule(id: String) {
+        viewModelScope.launch { flowStore.set(flowStore.rules.value.filterNot { it.id == id }) }
+    }
+
+    fun setFlowRuleEnabled(id: String, on: Boolean) {
+        viewModelScope.launch { flowStore.set(flowStore.rules.value.map { if (it.id == id) it.copy(enabled = on) else it }) }
+    }
+
+    /** Выполнить действия правила по порядку (и из движка, и по кнопке «Проверить»). */
+    fun runFlowRule(rule: com.glow.player.flow.FlowRule) {
+        if (rule.problem != null) { _messages.tryEmit("«${rule.name}»: ${rule.problem}"); return }
+        viewModelScope.launch {
+            // Сразу после запуска плеер подключается не мгновенно.
+            var waited = 0
+            while (controller == null && waited < 50) { delay(100); waited++ }
+            for (s in rule.steps) {
+                when (s.action ?: continue) {
+                    com.glow.player.flow.FlowAction.PLAY_PLAYLIST -> playPlaylist(s.arg)
+                    com.glow.player.flow.FlowAction.PLAY_SMART -> runCatching { SmartKind.valueOf(s.arg) }.getOrNull()
+                        ?.let { k -> smartTracks(k).takeIf { it.isNotEmpty() }?.let { play(it, 0) } }
+                    com.glow.player.flow.FlowAction.SHUFFLE_ALL -> shuffleAll(tracks.value)
+                    com.glow.player.flow.FlowAction.RESUME -> controller?.let { c ->
+                        if (c.mediaItemCount > 0) { c.prepare(); c.play() }
+                    }
+                    com.glow.player.flow.FlowAction.PAUSE -> controller?.pause()
+                    com.glow.player.flow.FlowAction.STYLE -> runCatching { com.glow.player.data.AppStyle.valueOf(s.arg) }.getOrNull()
+                        ?.let { st -> updateSettings { it.copy(style = st, look = it.look.copy(themeId = "")) } }
+                    com.glow.player.flow.FlowAction.VOLUME -> s.arg.toIntOrNull()?.let { p ->
+                        val am = app.getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager
+                        val max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
+                        runCatching { am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, (max * p.coerceIn(0, 100) + 50) / 100, 0) }
+                    }
+                    com.glow.player.flow.FlowAction.SLEEP -> s.arg.toIntOrNull()?.let { setSleepTimer(it) }
+                }
+                delay(150)
+            }
+            _messages.tryEmit("Glow Flow: «${rule.name.ifBlank { "правило" }}»")
+        }
+    }
+
     override fun onCleared() {
+        flowEngine.stop()
         mediaObserver?.let { runCatching { app.contentResolver.unregisterContentObserver(it) } }
         saveResume()
         flushListening()

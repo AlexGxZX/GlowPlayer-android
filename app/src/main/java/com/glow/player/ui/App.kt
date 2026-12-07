@@ -104,6 +104,8 @@ sealed interface Route {
     data class GroupR(val key: String) : Route
     /** 1.13: аудиоредактор трека. */
     data class AudioEdit(val trackId: Long) : Route
+    /** 1.14: правила Glow Flow. */
+    data object FlowR : Route
 }
 
 @Composable
@@ -356,8 +358,14 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
         if (wide && r == Route.Player && stack.last() == Route.Library) return
         if (stack.last() != r) stack.add(r)
     }
+    // 1.14: состояние каждого экрана (прокрутка, вкладка, поиск) живёт, пока экран в стеке.
+    // Раньше при уходе в плеер экран выходил из композиции и по «Назад» открывался с начала списка.
+    val screenStates = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     fun back() {
-        if (stack.size > 1) stack.removeAt(stack.lastIndex)
+        if (stack.size > 1) {
+            val gone = stack.removeAt(stack.lastIndex)
+            if (gone !in stack) screenStates.removeState(gone.toString())
+        }
     }
 
     // ---------- Меню и диалоги ----------
@@ -568,6 +576,7 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
                         },
                         label = "screen",
                     ) { r ->
+                        screenStates.SaveableStateProvider(r.toString()) {
                         when (r) {
                             Route.Library -> TwoPane(
                                 wide = wide,
@@ -598,6 +607,7 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
                                     analyzed = analyzedCount,
                                     onOpenMood = { go(Route.MoodR(it)) },
                                     onOpenGroup = { go(Route.GroupR(it)) },
+                                    onOpenFlow = { go(Route.FlowR) },
                                     selection = selection,
                                     onPickPlaylistFor = { pickFor = it },
                                     trackSort = settings.trackSort,
@@ -845,6 +855,7 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
                                 onOpenPlayer = { go(Route.Player) },
                             )
                             is Route.AudioEdit -> AudioEditorScreen(vm, r.trackId, ::back)
+                            Route.FlowR -> FlowScreen(vm, ::back)
                             Route.SmartList -> SmartListScreen(
                                 vm = vm, onBack = ::back,
                                 onOpen = { go(Route.CustomSmartR(it)) },
@@ -904,6 +915,7 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
                                     onOpenPlayer = { go(Route.Player) },
                                 )
                             }
+                        }
                         }
                     }
                 }
