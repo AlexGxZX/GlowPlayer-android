@@ -1,0 +1,14 @@
+# Профиль запуска Glow: Android заранее компилирует эти классы,
+# поэтому первые запуски после обновления идут без «подлагов».
+# Свой код целиком (экраны, плеер, медиатека).
+HSPLcom/glow/player/**->**(**)**
+Lcom/glow/player/**;
+# Compose и Media3 — то, что работает с первого кадра.
+HSPLandroidx/compose/runtime/**->**(**)**
+HSPLandroidx/compose/ui/**->**(**)**
+HSPLandroidx/compose/foundation/**->**(**)**
+HSPLandroidx/compose/animation/**->**(**)**
+HSPLandroidx/compose/material3/**->**(**)**
+HSPLandroidx/media3/**->**(**)**
+Landroidx/compose/**;
+Landroidx/media3/**;

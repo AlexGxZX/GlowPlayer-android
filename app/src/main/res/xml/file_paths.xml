@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Только временная папка для отправки файлов (журнал ошибок). -->
+    <cache-path name="share" path="share/" />
+</paths>

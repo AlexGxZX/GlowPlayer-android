@@ -1,0 +1,2475 @@
+package com.glow.player
+
+import android.app.Application
+import android.content.ComponentName
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
+import androidx.compose.runtime.Immutable
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.glow.player.data.AppSettings
+import com.glow.player.data.CustomCovers
+import com.glow.player.data.LibraryStore
+import com.glow.player.data.MusicRepository
+import com.glow.player.data.PlayEvent
+import com.glow.player.data.Playlist
+import com.glow.player.data.SettingsRepository
+import com.glow.player.data.TagEdit
+import com.glow.player.data.Lyrics
+import com.glow.player.data.LyricsStore
+import com.glow.player.data.FeatureExtractor
+import com.glow.player.data.FeatureStore
+import com.glow.player.data.Mood
+import com.glow.player.data.MoodModel
+import com.glow.player.data.TrackFeatures
+import com.glow.player.work.AnalysisWorker
+import com.glow.player.data.Track
+import com.glow.player.data.toFallbackTrack
+import com.glow.player.data.toMediaItem
+import com.glow.player.playback.AudioFx
+import com.glow.player.playback.AudioRoute
+import com.glow.player.playback.EqProfile
+import com.glow.player.playback.OutputDevice
+import com.glow.player.data.PositionStore
+import com.glow.player.data.AppearanceProfiles
+import com.glow.player.data.Backup
+import com.glow.player.data.AutoBackupWorker
+import com.glow.player.alarm.AlarmScheduler
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.session.SessionCommand
+import kotlinx.coroutines.flow.first
+import com.glow.player.playback.PlaybackService
+import com.glow.player.playback.StreamInfo
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.guava.await
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+@Immutable
+data class QueueEntry(val index: Int, val track: Track, val pinned: Boolean = false)
+
+/** Что убрали из очереди последним — чтобы можно было вернуть. */
+@Immutable
+data class RemovedItem(val index: Int, val track: Track, val at: Long)
+
+enum class SleepMode { TIME, END_OF_TRACK, AFTER_TRACKS }
+
+/** Состояние плеера БЕЗ позиции: меняется редко, поэтому списки не перерисовываются каждые полсекунды. */
+@Immutable
+data class PlayerUi(
+    val current: Track? = null,
+    val isPlaying: Boolean = false,
+    val shuffle: Boolean = false,
+    val repeatMode: Int = Player.REPEAT_MODE_OFF,
+    val currentIndex: Int = -1,
+    val queueSize: Int = 0,
+    val upNext: List<QueueEntry> = emptyList(),
+    /** Время (System.currentTimeMillis), когда сработает таймер сна, или null. */
+    val sleepAt: Long? = null,
+    /** Подпись таймера, если он не по времени: «до конца трека», «ещё 3 трека». */
+    val sleepLabel: String? = null,
+)
+
+/** Позиция отдельно — её читают только полоса прогресса и время. */
+@Immutable
+data class Position(val positionMs: Long = 0L, val durationMs: Long = 0L) {
+    val fraction: Float get() = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+}
+
+enum class SmartKind(val title: String, val subtitle: String) {
+    RECENT("Недавно добавленные", "За последние 30 дней"),
+    TOP("Часто слушаю", "Больше всего прослушиваний"),
+    FORGOTTEN("Давно не слушал", "Нравилось, но больше месяца не играло"),
+    NEVER("Ещё не слушал", "Ни разу не включались"),
+    UNLISTED("Без плейлиста", "Треки, которых нет ни в одном твоём плейлисте"),
+    TOP_RATED("4★ и выше", "Твои лучшие оценки"),
+    UNRATED("Без оценки", "Треки, которым ты ещё не поставил звёзды"),
+}
+
+@Immutable
+data class FolderInfo(val path: String, val name: String, val count: Int)
+
+class MainViewModel(private val app: Application) : AndroidViewModel(app) {
+
+    private val repo = MusicRepository(app)
+    private val settingsRepo = SettingsRepository(app)
+    val store = LibraryStore(app)
+    private val resume = app.getSharedPreferences("resume", Context.MODE_PRIVATE)
+
+    val settings: StateFlow<AppSettings> =
+        settingsRepo.settings.stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
+
+    /** Все найденные треки, включая исключённые папки. */
+    private val allTracks = MutableStateFlow<List<Track>>(emptyList())
+
+    /** Все треки со своими тегами (если их меняли). */
+    private val tagged: StateFlow<List<Track>> = combine(allTracks, store.tags) { list, tags ->
+        if (tags.isEmpty()) list else list.map { t -> tags[t.id]?.applyTo(t) ?: t }
+    }.onEach { list -> byId = list.associateBy { it.id.toString() } }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /** Треки медиатеки с учётом исключённых папок. */
+    // Зависим только от исключённых папок, а не от всех настроек: иначе каждое движение
+    // ползунка в настройках пересобирало бы медиатеку и экран тормозил.
+    val tracks: StateFlow<List<Track>> = combine(tagged, settings.map { it.excludedFolders }.distinctUntilChanged()) { list, excluded ->
+        if (excluded.isEmpty()) list
+        else list.filter { t -> excluded.none { ex -> t.folderPath == ex || t.folderPath.startsWith("$ex/") } }
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val tagEdits: StateFlow<Map<Long, TagEdit>> = store.tags
+
+    val folders: StateFlow<List<FolderInfo>> = allTracks.map { list ->
+        list.groupBy { it.folderPath }
+            .map { (path, v) -> FolderInfo(path, v.first().folder, v.size) }
+            .sortedBy { it.path.lowercase() }
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val playlists: StateFlow<List<Playlist>> = store.playlists
+    val history: StateFlow<List<PlayEvent>> = store.history
+    val skips: StateFlow<Map<Long, Int>> = store.skips
+
+    /** «Радио по треку»: бесконечная очередь похожих, даже если «Продолжать похожими» выключено. */
+    private var radio = false
+    val listening: StateFlow<Map<String, Long>> = store.listening
+
+    /** Сколько раз играл каждый трек. */
+    val playCounts: StateFlow<Map<Long, Int>> = store.history.map { h ->
+        h.groupingBy { it.trackId }.eachCount()
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    /** Данные декодера о текущем потоке (формат, частота, битрейт, ReplayGain). */
+    val streamInfo: StateFlow<StreamInfo?> = AudioFx.fileInfo
+
+    // ---------- Характер звука и настроение ----------
+
+    /** Признаки разобранных треков (без неудачных попыток). */
+    // Пока идёт анализ, признаки меняются после каждого трека. Раньше модель настроений и все
+    // настроения пересчитывались в главном потоке каждый раз — теперь в фоне и не чаще раза в 1.5 с.
+    @OptIn(kotlinx.coroutines.FlowPreview::class)
+    val features: StateFlow<Map<Long, TrackFeatures>> = FeatureStore.features
+        .debounce(1500)
+        .map { m -> m.filterValues { it.energy >= 0f } }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    val moodModel: StateFlow<MoodModel> = features.map { MoodModel(it) }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, MoodModel(emptyMap()))
+
+    val moods: StateFlow<Map<Long, Mood>> = combine(features, moodModel) { f, m -> f.mapValues { m.mood(it.value) } }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    @Immutable
+    data class AnalysisState(val running: Boolean = false, val done: Int = 0, val total: Int = 0)
+
+    private val _analysis = MutableStateFlow(AnalysisState())
+    val analysis: StateFlow<AnalysisState> = _analysis
+    private var analysisJob: Job? = null
+
+    /** Разобрать всё, что ещё не разобрано, прямо сейчас (с прогрессом). */
+    fun analyzeNow() {
+        if (analysisJob?.isActive == true) return
+        analysisJob = viewModelScope.launch {
+            FeatureStore.ensureLoaded(app)
+            val todo = allTracks.value.filter { it.id !in FeatureStore.features.value }
+            _analysis.value = AnalysisState(true, 0, todo.size)
+            todo.forEachIndexed { i, t ->
+                if (!isActive) return@launch
+                val f = FeatureExtractor.analyze(app, t.uri) ?: AnalysisWorker.FAILED
+                FeatureStore.put(t.id, f)
+                _analysis.value = AnalysisState(true, i + 1, todo.size)
+                if (i % 20 == 19) FeatureStore.save(app)
+            }
+            FeatureStore.save(app)
+            _analysis.value = AnalysisState(false, todo.size, todo.size)
+        }
+    }
+
+    fun stopAnalysis() {
+        analysisJob?.cancel()
+        _analysis.value = _analysis.value.copy(running = false)
+        viewModelScope.launch { FeatureStore.save(app) }
+    }
+
+    fun resetAnalysis() {
+        stopAnalysis()
+        viewModelScope.launch { FeatureStore.clear(app) }
+    }
+
+    fun moodTracks(mood: Mood): List<Track> {
+        val m = moods.value
+        return tracks.value.filter { m[it.id] == mood }.shuffled()
+    }
+
+    // ---------- Тексты песен ----------
+
+    val lyricsStore = LyricsStore(app)
+    val lyricsIndex: StateFlow<Map<Long, String>> = lyricsStore.index
+    private val lyricsVersion = MutableStateFlow(0)
+
+    private val _lyrics = MutableStateFlow<Lyrics?>(null)
+    /** Текст текущего трека (или null, если не нашёлся). */
+    val lyrics: StateFlow<Lyrics?> = _lyrics
+    private val _lyricsLoading = MutableStateFlow(false)
+    val lyricsLoading: StateFlow<Boolean> = _lyricsLoading
+
+    fun saveLyrics(track: Track, text: String) {
+        viewModelScope.launch {
+            lyricsStore.saveUser(track.id, text)
+            lyricsVersion.value = lyricsVersion.value + 1
+        }
+    }
+
+    /** Текст из выбранного файла .lrc или .txt. */
+    fun importLyricsFile(track: Track, uri: Uri) {
+        viewModelScope.launch {
+            val text = withContext(Dispatchers.IO) {
+                runCatching { app.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } }.getOrNull()
+            }
+            if (text.isNullOrBlank()) {
+                _messages.tryEmit("Не получилось прочитать файл")
+            } else {
+                saveLyrics(track, text.removePrefix("\uFEFF"))
+                _messages.tryEmit("Текст добавлен")
+            }
+        }
+    }
+
+    fun setLyricsFolder(uri: Uri) {
+        lyricsStore.persistFolderPermission(uri)
+        updateSettings { it.copy(lyricsFolder = uri.toString()) }
+        lyricsStore.rescanFolder()
+        lyricsVersion.value = lyricsVersion.value + 1
+    }
+
+    fun clearLyricsFolder() {
+        updateSettings { it.copy(lyricsFolder = "") }
+        lyricsVersion.value = lyricsVersion.value + 1
+    }
+
+    fun seekToMs(ms: Long) {
+        val c = controller ?: return
+        c.seekTo(ms.coerceAtLeast(0))
+        _position.value = Position(ms, c.duration.coerceAtLeast(0L))
+    }
+
+    private val _customCovers = MutableStateFlow<Set<Long>>(emptySet())
+    val customCovers: StateFlow<Set<Long>> = _customCovers
+
+    private val _loading = MutableStateFlow(false)
+    val loading: StateFlow<Boolean> = _loading
+
+    private val _player = MutableStateFlow(PlayerUi())
+    val player: StateFlow<PlayerUi> = _player
+
+    private val _position = MutableStateFlow(Position())
+    val position: StateFlow<Position> = _position
+
+    @Volatile private var byId: Map<String, Track> = emptyMap()
+
+    /** Короткие сообщения для пользователя (показываются внизу экрана). */
+    private val _messages = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val messages: kotlinx.coroutines.flow.SharedFlow<String> = _messages
+
+    // 1.0: состояние, которое нужно уже в init.
+    private val _ab = MutableStateFlow<Pair<Long?, Long?>>(null to null)
+    val ab: StateFlow<Pair<Long?, Long?>> = _ab
+    private val positions = PositionStore(app)
+    val bookmarks: StateFlow<Map<Long, List<Long>>> = positions.bookmarks
+    private val longTrackMs = 20 * 60_000L
+    private var pendingSearch: String? = null
+    private val _alarmRinging = MutableStateFlow(false)
+    val alarmRinging: StateFlow<Boolean> = _alarmRinging
+    private var alarmJob: Job? = null
+    private val known = com.glow.player.data.KnownTracks(app)
+    private val _missing = MutableStateFlow<List<com.glow.player.data.MissingTrack>>(emptyList())
+    /** Пропавшие треки: на них ссылаются плейлисты, история, оценки, а файла уже нет. */
+    val missing: StateFlow<List<com.glow.player.data.MissingTrack>> = _missing
+
+    private val themeStore = com.glow.player.data.ThemeStore(app)
+    val customThemes: StateFlow<List<com.glow.player.data.CustomTheme>> = themeStore.themes
+    private val playlistLooks = com.glow.player.data.PlaylistLooks(app)
+    val playlistColors: StateFlow<Map<String, Int>> = playlistLooks.colors
+    val playlistCovers: StateFlow<Map<String, Long>> = playlistLooks.covers
+    private val smartStore = com.glow.player.data.SmartStore(app)
+    val customSmarts: StateFlow<List<com.glow.player.data.CustomSmart>> = smartStore.lists
+
+    fun saveSmart(s: com.glow.player.data.CustomSmart) { viewModelScope.launch { smartStore.put(s) } }
+    fun deleteSmart(id: String) { viewModelScope.launch { smartStore.delete(id) } }
+
+    fun runSmart(s: com.glow.player.data.CustomSmart): List<Track> {
+        val h = history.value
+        val counts = HashMap<Long, Int>()
+        val last = HashMap<Long, Long>()
+        h.forEach { e -> counts[e.trackId] = (counts[e.trackId] ?: 0) + 1; if ((last[e.trackId] ?: 0) < e.at) last[e.trackId] = e.at }
+        val ctx = com.glow.player.data.SmartContext(counts, ratings.value, store.skips.value, settings.value.favorites, last)
+        return com.glow.player.data.SmartEngine.run(s, tracks.value, ctx)
+    }
+
+    private val ratingStore = com.glow.player.data.RatingStore(app)
+    val ratings: StateFlow<Map<Long, Int>> = ratingStore.ratings
+
+    private val profiles = AppearanceProfiles(app)
+    val profileNames: StateFlow<List<String>> = profiles.names
+
+    /** Закреплённые в начале очереди (mediaId). */
+    private val pinned = LinkedHashSet<String>()
+
+    private val _removed = MutableStateFlow<RemovedItem?>(null)
+    val removed: StateFlow<RemovedItem?> = _removed
+
+    /** Прошлая очередь (до последнего «включить список»), чтобы её можно было вернуть. */
+    private data class QueueSnapshot(val ids: List<String>, val index: Int, val position: Long)
+    private var previousQueue: QueueSnapshot? = null
+    private val _hasPreviousQueue = MutableStateFlow(false)
+    val hasPreviousQueue: StateFlow<Boolean> = _hasPreviousQueue
+
+    private var sleepMode = SleepMode.TIME
+    private var sleepTracksLeft = 0
+    private var mediaObserver: android.database.ContentObserver? = null
+    private var rescanJob: Job? = null
+    private var controller: MediaController? = null
+    private var sleepJob: Job? = null
+    private var restored = false
+
+    // Учёт прослушивания текущего трека.
+    private var listenedForCurrent = 0L
+    private var countedCurrent = false
+    private var pendingListening = 0L
+    private var currentMediaId: Long? = null
+
+    private val listener = object : Player.Listener {
+        override fun onEvents(player: Player, events: Player.Events) {
+            sync()
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            // Перелистнул сам в первые 30 секунд — считаем пропуском.
+            val prev = currentMediaId
+            if (prev != null && reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK &&
+                !countedCurrent && listenedForCurrent in 1L..29_999L
+            ) store.recordSkip(prev)
+            controller?.let { rememberLongPosition(it) }
+            currentMediaId = mediaItem?.mediaId?.toLongOrNull()
+            _ab.value = null to null
+            controller?.let { resumeLongTrack(it) }
+            listenedForCurrent = 0L
+            countedCurrent = false
+            mediaItem?.mediaId?.let { pinned.remove(it) }
+            handleSleepOnTransition(reason)
+            maybeExtendQueue()
+            saveResume()
+        }
+
+        override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+            // Битый или недоступный файл: сообщаем и идём дальше, а не встаём.
+            val c = controller ?: return
+            val title = c.currentMediaItem?.mediaMetadata?.title ?: "трек"
+            com.glow.player.data.Diag.log("play", "«$title»: ${error.errorCodeName} ${error.cause?.message.orEmpty()}")
+            _messages.tryEmit("Не получилось воспроизвести «$title» — пропускаю")
+            if (c.hasNextMediaItem()) {
+                c.seekToNextMediaItem()
+                c.prepare()
+                c.play()
+            }
+        }
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (!isPlaying) {
+                saveResume()
+                flushListening()
+            }
+        }
+    }
+
+    init {
+        viewModelScope.launch { store.load() }
+        viewModelScope.launch { positions.load() }
+        // Виджет плейлистов обновляется вместе с плейлистами.
+        viewModelScope.launch {
+            // Первое значение — просто загрузка с диска, виджет и так актуален: не дёргаем его при запуске.
+            store.playlists.drop(1).collect { runCatching { com.glow.player.widget.PlaylistsWidget.refresh(app) } }
+        }
+        viewModelScope.launch { profiles.load() }
+        viewModelScope.launch { ratingStore.load() }
+        viewModelScope.launch { smartStore.load() }
+        viewModelScope.launch { themeStore.load() }
+        // Проверка обновлений раз в 3 дня, если указан репозиторий (в фоне, после запуска).
+        viewModelScope.launch {
+            delay(8000)
+            val l = settings.value.look
+            if (l.updateRepo.isNotBlank() && System.currentTimeMillis() - l.lastUpdateCheck > 3 * 86_400_000L) checkUpdates(false)
+        }
+        viewModelScope.launch { playlistLooks.load() }
+        viewModelScope.launch { FeatureStore.ensureLoaded(app) }
+        // Индекс текстов нужен только для поиска — грузим, когда приложение уже открылось.
+        viewModelScope.launch { delay(2500); lyricsStore.loadIndex() }
+        // Текст текущего трека: ищем при смене трека, встроенного текста, папки или после правки.
+        viewModelScope.launch {
+            combine(
+                player.map { it.current }.distinctUntilChanged(),
+                com.glow.player.playback.LyricsBus.embedded,
+                settings.map { it.lyricsFolder }.distinctUntilChanged(),
+                lyricsVersion,
+            ) { track, emb, folder, _ -> Triple(track, emb, folder) }
+                .collect { (track, emb, folder) ->
+                    lyricsStore.setFolder(folder)
+                    if (track == null) {
+                        _lyrics.value = null
+                        return@collect
+                    }
+                    _lyricsLoading.value = true
+                    val embedded = emb?.takeIf { it.mediaId == track.id.toString() }?.text
+                    _lyrics.value = runCatching { lyricsStore.find(track, embedded) }.getOrNull()
+                    _translation.value = withContext(Dispatchers.IO) {
+                        runCatching { translationFile(track.id).takeIf { it.exists() }?.readLines() }.getOrNull()
+                    }
+                    _lyricsLoading.value = false
+                }
+        }
+        // Автообновление: скачал или удалил трек — медиатека обновится сама.
+        mediaObserver = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                if (allTracks.value.isEmpty()) return
+                // Пока файлы копируются, MediaStore шлёт десятки уведомлений — ждём, когда всё утихнет.
+                rescanJob?.cancel()
+                rescanJob = viewModelScope.launch {
+                    delay(4000)
+                    reloadQuietly()
+                }
+            }
+        }
+        runCatching {
+            app.contentResolver.registerContentObserver(
+                android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, true, mediaObserver!!,
+            )
+        }
+        viewModelScope.launch {
+            settings.map { it.backgroundAnalysis }.distinctUntilChanged().collect { on ->
+                if (on) AnalysisWorker.schedule(app) else AnalysisWorker.cancel(app)
+            }
+        }
+        viewModelScope.launch {
+            _customCovers.value = withContext(Dispatchers.IO) { loadCustomCoverIds() }
+            com.glow.player.data.Artwork.primeCustom(_customCovers.value)
+        }
+        viewModelScope.launch {
+            tracks.collect { list -> com.glow.player.data.Artwork.setLibrary(list) }
+        }
+        viewModelScope.launch {
+            val token = SessionToken(app, ComponentName(app, PlaybackService::class.java))
+            val c = MediaController.Builder(app, token).buildAsync().await()
+            controller = c
+            c.addListener(listener)
+            sync()
+            restoreIfNeeded()
+            settingsRepo.settings.first().let { st ->
+                if (st.speed != 1f || st.pitch != 1f) c.playbackParameters = PlaybackParameters(st.speed, st.pitch)
+            }
+            pendingSearch?.let {
+                pendingSearch = null
+                playFromSearch(it)
+            }
+        }
+        viewModelScope.launch {
+            var tick = 0
+            while (isActive) {
+                delay(TICK_MS)
+                val c = controller ?: continue
+                if (c.isPlaying) {
+                    _position.value = Position(c.currentPosition, c.duration.coerceAtLeast(0L))
+                    trackListening(c)
+                    checkAB(c)
+                    if (tick % 5 == 0) rememberLongPosition(c)
+                    if (++tick % 25 == 0) {
+                        saveResume()
+                        flushListening()
+                        viewModelScope.launch { positions.flushResume() }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------- Медиатека ----------
+
+    fun loadLibrary(force: Boolean = false) {
+        if (_loading.value) return
+        if (!force && allTracks.value.isNotEmpty()) return
+        viewModelScope.launch {
+            _loading.value = true
+            // Чтение медиатеки, CUE и теги — в фоне; главный поток получает готовое.
+            val (raw, list, map) = withContext(Dispatchers.Default) {
+                val raw = runCatching { repo.loadTracks() }.getOrDefault(emptyList())
+                val list = withCue(raw)
+                val tags = store.tags.value
+                Triple(raw, list, list.map { t -> tags[t.id]?.applyTo(t) ?: t }.associateBy { it.id.toString() })
+            }
+            byId = map
+            allTracks.value = list
+            _loading.value = false
+            sync()
+            restoreIfNeeded()
+            withContext(Dispatchers.Default) { checkMissing(raw, announce = true) }
+        }
+    }
+
+    // ---------- CUE ----------
+
+    private var cueSheets: List<com.glow.player.data.Cue.Sheet>? = null
+    private var extraTracks: List<Track>? = null
+
+    private suspend fun withCue(raw: List<Track>): List<Track> {
+        val folder = settings.value.cueFolder.ifBlank { settingsRepo.settings.first().cueFolder }
+        if (folder.isBlank()) return raw
+        val sheets = cueSheets ?: com.glow.player.data.Cue.scan(app, Uri.parse(folder)).also { cueSheets = it }
+        return com.glow.player.data.Cue.expand(raw, sheets)
+    }
+
+    fun setCueFolder(uri: Uri) {
+        runCatching { app.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        updateSettings { it.copy(cueFolder = uri.toString()) }
+        cueSheets = null
+        extraTracks = null
+        viewModelScope.launch {
+            val sheets = com.glow.player.data.Cue.scan(app, uri)
+            cueSheets = sheets
+            _messages.tryEmit(if (sheets.isEmpty()) "В папке нет файлов .cue" else "Найдено CUE: ${sheets.size} — обновляю медиатеку")
+            kotlinx.coroutines.delay(300)
+            loadLibrary(force = true)
+        }
+    }
+
+    fun clearCueFolder() {
+        updateSettings { it.copy(cueFolder = "") }
+        cueSheets = emptyList()
+        extraTracks = emptyList()
+        viewModelScope.launch { kotlinx.coroutines.delay(300); cueSheets = null; extraTracks = null; loadLibrary(force = true) }
+    }
+
+    @Volatile private var reloading = false
+
+    private data class ReloadResult(val raw: List<Track>, val list: List<Track>, val before: Int, val byId: Map<String, Track>)
+
+    private suspend fun reloadQuietly() {
+        if (reloading || _loading.value) return
+        reloading = true
+        try {
+            // Вся тяжёлая работа — в фоне, главный поток только получает готовый результат.
+            val result = withContext(Dispatchers.Default) {
+                val raw = runCatching { repo.loadTracks() }.getOrNull() ?: return@withContext null
+                val list = withCue(raw)
+                val old = allTracks.value
+                val same = list.size == old.size && list.indices.all {
+                    list[it].id == old[it].id && list[it].title == old[it].title && list[it].durationMs == old[it].durationMs
+                }
+                if (same) return@withContext null
+                val tags = store.tags.value
+                val map = list.map { t -> tags[t.id]?.applyTo(t) ?: t }.associateBy { it.id.toString() }
+                ReloadResult(raw, list, old.size, map)
+            } ?: return
+            val (raw, list, before, map) = result
+            byId = map
+            allTracks.value = list
+            val diff = list.size - before
+            if (diff > 0) _messages.tryEmit("Новых треков: $diff")
+            sync()
+            withContext(Dispatchers.Default) { checkMissing(raw, announce = true) }
+        } finally {
+            reloading = false
+        }
+    }
+
+    fun setFolderExcluded(path: String, excluded: Boolean) = updateSettings {
+        it.copy(excludedFolders = if (excluded) it.excludedFolders + path else it.excludedFolders - path)
+    }
+
+    fun tracksByIds(ids: List<Long>): List<Track> = ids.mapNotNull { byId[it.toString()] }
+
+    fun smartTracks(kind: SmartKind): List<Track> {
+        val list = tracks.value
+        val counts = playCounts.value
+        val now = System.currentTimeMillis()
+        val month = 30L * 24 * 60 * 60 * 1000
+        return when (kind) {
+            SmartKind.RECENT -> list.filter { now - it.dateAdded * 1000 < month }.sortedByDescending { it.dateAdded }
+            SmartKind.TOP -> list.filter { (counts[it.id] ?: 0) > 0 }.sortedByDescending { counts[it.id] ?: 0 }.take(100)
+            SmartKind.NEVER -> list.filter { (counts[it.id] ?: 0) == 0 }
+            SmartKind.TOP_RATED -> list.filter { (ratings.value[it.id] ?: 0) >= 4 }
+                .sortedWith(compareByDescending<Track> { ratings.value[it.id] ?: 0 }.thenByDescending { counts[it.id] ?: 0 })
+            SmartKind.UNRATED -> list.filter { (ratings.value[it.id] ?: 0) == 0 }.sortedByDescending { counts[it.id] ?: 0 }
+            SmartKind.UNLISTED -> {
+                val listed = store.playlists.value.flatMap { it.trackIds }.toHashSet()
+                list.filter { it.id !in listed }
+            }
+            SmartKind.FORGOTTEN -> {
+                val last = HashMap<Long, Long>()
+                history.value.forEach { e -> if ((last[e.trackId] ?: 0L) < e.at) last[e.trackId] = e.at }
+                list.filter { t ->
+                    val c = counts[t.id] ?: 0
+                    val l = last[t.id] ?: return@filter false
+                    c >= 2 && now - l > month
+                }.sortedByDescending { counts[it.id] ?: 0 }
+            }
+        }
+    }
+
+    // ---------- Управление ----------
+
+    private fun item(track: Track): MediaItem =
+        track.toMediaItem(if (track.id in _customCovers.value) CustomCovers.uriOrNull(app, track.id) else null)
+
+    fun play(list: List<Track>, startIndex: Int) {
+        val c = controller ?: return
+        if (list.isEmpty()) return
+        if (c.mediaItemCount > 0) {
+            previousQueue = QueueSnapshot(
+                (0 until c.mediaItemCount).map { c.getMediaItemAt(it).mediaId },
+                c.currentMediaItemIndex,
+                c.currentPosition,
+            )
+            _hasPreviousQueue.value = true
+        }
+        pinned.clear()
+        radio = false
+        c.setMediaItems(list.map(::item), startIndex.coerceIn(0, list.lastIndex), 0L)
+        c.prepare()
+        c.play()
+    }
+
+    fun shuffleAll(list: List<Track>) {
+        val c = controller ?: return
+        if (list.isEmpty()) return
+        if (settings.value.smartShuffle) {
+            // Свой порядок: чередуем исполнителей, недавно звучавшее — в конец.
+            c.shuffleModeEnabled = false
+            play(smartOrder(list), 0)
+        } else {
+            c.shuffleModeEnabled = true
+            play(list, list.indices.random())
+        }
+    }
+
+    /** Умное перемешивание: без двух одинаковых исполнителей подряд, свежее вперёд. */
+    fun smartOrder(list: List<Track>): List<Track> {
+        val hours = settings.value.noRepeatHours.takeIf { it > 0 } ?: 6
+        val since = System.currentTimeMillis() - hours * 3_600_000L
+        val recent = history.value.asSequence().filter { it.at >= since }.map { it.trackId }.toHashSet()
+        val fresh = list.filter { it.id !in recent }.shuffled().toMutableList()
+        val stale = list.filter { it.id in recent }.shuffled().toMutableList()
+        val out = ArrayList<Track>(list.size)
+        fun take(pool: MutableList<Track>) {
+            while (pool.isNotEmpty()) {
+                val last = out.lastOrNull()?.artist
+                val prev = out.getOrNull(out.size - 2)?.artist
+                val i = pool.indexOfFirst { it.artist != last && it.artist != prev }.takeIf { it >= 0 }
+                    ?: pool.indexOfFirst { it.artist != last }.takeIf { it >= 0 }
+                    ?: 0
+                out += pool.removeAt(i)
+            }
+        }
+        take(fresh)
+        take(stale)
+        return out
+    }
+
+    fun playNext(tracks: List<Track>) {
+        val c = controller ?: return
+        if (tracks.isEmpty()) return
+        if (c.mediaItemCount == 0) return play(tracks, 0)
+        // Ставим сразу после закреплённых треков.
+        var at = c.currentMediaItemIndex + 1
+        while (at < c.mediaItemCount && c.getMediaItemAt(at).mediaId in pinned) at++
+        c.addMediaItems(at, tracks.map(::item))
+    }
+
+    // ---------- Очередь: закрепление, возврат, история ----------
+
+    /** Закрепить трек из «Далее»: он встаёт первым после текущего и остаётся впереди. */
+    fun togglePin(entry: QueueEntry) {
+        val c = controller ?: return
+        val id = entry.track.id.toString()
+        if (id in pinned) {
+            pinned.remove(id)
+        } else {
+            c.shuffleModeEnabled = false
+            var target = c.currentMediaItemIndex + 1
+            while (target < c.mediaItemCount && c.getMediaItemAt(target).mediaId in pinned) target++
+            val from = entry.index
+            if (from != target) c.moveMediaItem(from, if (from < target) target - 1 else target)
+            pinned += id
+        }
+        sync()
+    }
+
+    fun undoRemove() {
+        val c = controller ?: return
+        val r = _removed.value ?: return
+        c.addMediaItem(r.index.coerceAtMost(c.mediaItemCount), item(r.track))
+        _removed.value = null
+    }
+
+    fun restorePreviousQueue() {
+        val c = controller ?: return
+        val snap = previousQueue ?: return
+        val list = snap.ids.mapNotNull { byId[it] }
+        if (list.isEmpty()) return
+        val cur = (0 until c.mediaItemCount).map { c.getMediaItemAt(it).mediaId }
+        previousQueue = QueueSnapshot(cur, c.currentMediaItemIndex, c.currentPosition).takeIf { cur.isNotEmpty() }
+        _hasPreviousQueue.value = previousQueue != null
+        pinned.clear()
+        val idx = list.indexOfFirst { it.id.toString() == snap.ids.getOrNull(snap.index) }.coerceAtLeast(0)
+        c.setMediaItems(list.map(::item), idx, snap.position)
+        c.prepare()
+        c.play()
+    }
+
+    /** Недавно игравшие треки (без повторов), свежие сверху. */
+    fun recentlyPlayed(limit: Int = 30): List<Track> {
+        val seen = HashSet<Long>()
+        val out = ArrayList<Track>()
+        for (e in history.value.asReversed()) {
+            if (!seen.add(e.trackId)) continue
+            byId[e.trackId.toString()]?.let { out += it }
+            if (out.size >= limit) break
+        }
+        return out
+    }
+
+    fun addToQueue(tracks: List<Track>) {
+        val c = controller ?: return
+        if (tracks.isEmpty()) return
+        if (c.mediaItemCount == 0) return play(tracks, 0)
+        c.addMediaItems(tracks.map(::item))
+    }
+
+    fun togglePlay() {
+        val c = controller ?: return
+        if (c.isPlaying) {
+            c.pause()
+        } else {
+            if (c.playbackState == Player.STATE_IDLE) c.prepare()
+            if (c.playbackState == Player.STATE_ENDED) c.seekTo(0L)
+            c.play()
+        }
+    }
+
+    fun next() {
+        controller?.seekToNext()
+    }
+
+    fun previous() {
+        controller?.seekToPrevious()
+    }
+
+    fun seekTo(fraction: Float) {
+        val c = controller ?: return
+        val dur = c.duration.takeIf { it > 0 } ?: return
+        val ms = (dur * fraction).toLong()
+        c.seekTo(ms)
+        _position.value = Position(ms, dur)
+    }
+
+    fun toggleShuffle() {
+        controller?.let { it.shuffleModeEnabled = !it.shuffleModeEnabled }
+    }
+
+    fun cycleRepeat() {
+        val c = controller ?: return
+        c.repeatMode = when (c.repeatMode) {
+            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+            else -> Player.REPEAT_MODE_OFF
+        }
+    }
+
+    fun playQueueItem(index: Int) {
+        val c = controller ?: return
+        c.seekTo(index, 0L)
+        c.play()
+    }
+
+    fun removeFromQueue(index: Int) {
+        val c = controller ?: return
+        if (index !in 0 until c.mediaItemCount) return
+        val track = trackOf(c.getMediaItemAt(index))
+        pinned.remove(track.id.toString())
+        c.removeMediaItem(index)
+        val r = RemovedItem(index, track, System.currentTimeMillis())
+        _removed.value = r
+        viewModelScope.launch {
+            delay(6000)
+            if (_removed.value == r) _removed.value = null
+        }
+    }
+
+    /** Убрать из очереди все треки с этими id (после удаления файлов). */
+    private fun dropFromQueue(ids: Set<Long>) {
+        val c = controller ?: return
+        for (i in c.mediaItemCount - 1 downTo 0) {
+            val id = runCatching { trackOf(c.getMediaItemAt(i)).id }.getOrNull() ?: continue
+            if (id in ids) { pinned.remove(id.toString()); c.removeMediaItem(i) }
+        }
+    }
+
+    /** Переставить трек в очереди: from/to — позиции в списке «Далее». */
+    fun moveInUpNext(from: Int, to: Int) {
+        val c = controller ?: return
+        val entries = _player.value.upNext
+        if (from !in entries.indices || to !in entries.indices || from == to) return
+        if (c.shuffleModeEnabled) {
+            c.shuffleModeEnabled = false
+            return
+        }
+        c.moveMediaItem(entries[from].index, entries[to].index)
+    }
+
+    fun clearUpNext() {
+        val c = controller ?: return
+        val idx = c.currentMediaItemIndex
+        val count = c.mediaItemCount
+        if (idx + 1 < count) c.removeMediaItems(idx + 1, count)
+        if (idx > 0) c.removeMediaItems(0, idx)
+    }
+
+    // ---------- Плейлисты ----------
+
+    fun createPlaylist(name: String, tracks: List<Track> = emptyList()): Playlist = store.create(name, tracks.map { it.id })
+    fun renamePlaylist(id: String, name: String) = store.rename(id, name)
+    fun deletePlaylist(id: String) = store.delete(id)
+    fun addToPlaylist(id: String, tracks: List<Track>) = store.addTracks(id, tracks.map { it.id })
+    fun removeFromPlaylist(id: String, position: Int) = store.removeAt(id, position)
+    fun movePlaylistItem(id: String, from: Int, to: Int) = store.move(id, from, to)
+
+    // ---------- Свои обложки ----------
+
+    fun setCustomCover(tracks: List<Track>, image: Uri) {
+        if (tracks.isEmpty()) return
+        viewModelScope.launch {
+            val ok = runCatching { CustomCovers.set(app, tracks.map { it.id }, image) }.getOrDefault(false)
+            if (ok) {
+                _customCovers.update { it + tracks.map { t -> t.id } }
+                refreshQueueArtwork(tracks.map { it.id }.toSet())
+            }
+        }
+    }
+
+    // ---------- 1.5: кастомизация ----------
+
+    fun playlistCoverFile(id: String) = playlistLooks.coverFile(id)
+
+    fun updateLook(transform: (com.glow.player.data.Look) -> com.glow.player.data.Look) {
+        val before = settings.value.look
+        updateSettings { it.copy(look = transform(it.look)) }
+        val after = transform(before)
+        // Виджет и уведомление перечитывают вид сами — подтолкнём их.
+        if (after.widgetAlpha != before.widgetAlpha || after.widgetTint != before.widgetTint || after.widgetRadius != before.widgetRadius) {
+            viewModelScope.launch { delay(400); runCatching { com.glow.player.widget.GlowWidget.refresh(app) } }
+        }
+    }
+
+    fun saveTheme(t: com.glow.player.data.CustomTheme, apply: Boolean = true) {
+        viewModelScope.launch {
+            themeStore.put(t)
+            if (apply) updateSettings { it.copy(style = t.base, look = it.look.copy(themeId = t.id)) }
+        }
+    }
+
+    fun deleteTheme(id: String) {
+        viewModelScope.launch {
+            themeStore.delete(id)
+            if (settings.value.look.themeId == id) updateLook { it.copy(themeId = "") }
+        }
+    }
+
+    fun applyTheme(id: String) {
+        val t = customThemes.value.firstOrNull { it.id == id } ?: return
+        updateSettings { it.copy(style = t.base, look = it.look.copy(themeId = id)) }
+    }
+
+    /** Тема из кода «GLOW1:…» или JSON (буфер обмена). */
+    fun importThemeCode(text: String): Boolean {
+        val t = com.glow.player.data.CustomTheme.parse(text) ?: run { _messages.tryEmit("Это не код темы Glow"); return false }
+        saveTheme(t)
+        _messages.tryEmit("Тема «${t.name}» добавлена")
+        return true
+    }
+
+    fun exportTheme(t: com.glow.player.data.CustomTheme, uri: Uri) {
+        viewModelScope.launch {
+            _messages.tryEmit(if (writeText(uri, t.toJson().toString(1))) "Тема сохранена в файл" else "Не получилось записать файл")
+        }
+    }
+
+    // ---------- 1.10: пресеты плеера ----------
+
+    fun applyPlayerPreset(p: com.glow.player.data.PlayerPreset) {
+        updateLook { p.applyTo(it) }
+        _messages.tryEmit("Пресет «${p.name}» применён")
+    }
+
+    fun savePlayerPreset(name: String) {
+        val n = name.trim().take(40).ifBlank { "Мой пресет" }
+        updateLook { l -> l.copy(presets = l.presets.filterNot { it.name == n } + com.glow.player.data.PlayerPreset.of(n, l)) }
+        _messages.tryEmit("Пресет «$n» сохранён")
+    }
+
+    fun deletePlayerPreset(name: String) {
+        updateLook { l -> l.copy(presets = l.presets.filterNot { it.name == name }) }
+    }
+
+    fun exportPlayerPreset(p: com.glow.player.data.PlayerPreset, uri: Uri) {
+        viewModelScope.launch {
+            _messages.tryEmit(if (writeText(uri, p.toJson().toString(1))) "Пресет сохранён в файл" else "Не получилось записать файл")
+        }
+    }
+
+    /** Импорт .glowplayer: пресет добавляется в список «Мои» и сразу применяется. */
+    fun importPlayerPreset(uri: Uri) {
+        viewModelScope.launch {
+            val text = readText(uri)
+            val p = text?.let { com.glow.player.data.PlayerPreset.parse(it) }
+            if (p == null) { _messages.tryEmit("Это не пресет плеера Glow"); return@launch }
+            val newer = runCatching { org.json.JSONObject(text).optInt("v", 1) }.getOrDefault(1) > com.glow.player.data.PlayerPreset.VERSION
+            updateLook { l -> p.applyTo(l).copy(presets = l.presets.filterNot { it.name == p.name } + p) }
+            _messages.tryEmit(if (newer) "Пресет из новой версии Glow: часть настроек могла не перенестись" else "Пресет «${p.name}» добавлен и применён")
+        }
+    }
+
+    fun importThemeFile(uri: Uri) {
+        viewModelScope.launch { readText(uri)?.let { importThemeCode(it) } ?: _messages.tryEmit("Не получилось прочитать файл") }
+    }
+
+    /** Палитра из картинки: тёмный фон, поверхности, текст и акцент — из самых заметных цветов. */
+    suspend fun themeFromImage(uri: Uri, base: com.glow.player.data.CustomTheme): com.glow.player.data.CustomTheme? {
+        val bmp = withContext(Dispatchers.IO) { decodeScaled(uri, 400) } ?: return null
+        val p = com.glow.player.data.Palettes.of(bmp, -System.nanoTime())
+        val dark = androidx.core.graphics.ColorUtils.blendARGB(p.darkMuted, 0xFF000000.toInt(), 0.55f)
+        val surface = androidx.core.graphics.ColorUtils.blendARGB(p.darkMuted, p.muted, 0.35f)
+        val text = androidx.core.graphics.ColorUtils.blendARGB(0xFFFFFFFF.toInt(), p.lightVibrant, 0.15f)
+        val muted = androidx.core.graphics.ColorUtils.blendARGB(0xFFBFBFBF.toInt(), p.muted, 0.4f)
+        val line = androidx.core.graphics.ColorUtils.setAlphaComponent(p.lightVibrant, 0x40)
+        return base.copy(bg = dark, surface = surface, text = text, muted = muted, accent = p.vibrant, line = line, light = false)
+    }
+
+    /** Читает картинку, уменьшая до maxSide и учитывая поворот. */
+    private fun decodeScaled(uri: Uri, maxSide: Int): android.graphics.Bitmap? = runCatching {
+        val cr = app.contentResolver
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        cr.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, bounds) }
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxSide) sample *= 2
+        val bmp = cr.openInputStream(uri)?.use {
+            android.graphics.BitmapFactory.decodeStream(it, null, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+        } ?: return@runCatching null
+        val rotation = cr.openInputStream(uri)?.use {
+            when (android.media.ExifInterface(it).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1)) {
+                6 -> 90f; 3 -> 180f; 8 -> 270f; else -> 0f
+            }
+        } ?: 0f
+        if (rotation != 0f) android.graphics.Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, android.graphics.Matrix().apply { postRotate(rotation) }, true) else bmp
+    }.getOrNull()
+
+    private suspend fun saveImage(uri: Uri, file: java.io.File, maxSide: Int): Boolean = withContext(Dispatchers.IO) {
+        val bmp = decodeScaled(uri, maxSide) ?: return@withContext false
+        runCatching { file.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, it) } }.isSuccess
+    }
+
+    fun setPlayerBackground(uri: Uri) {
+        viewModelScope.launch {
+            val f = java.io.File(app.filesDir, "player_background.jpg")
+            if (saveImage(uri, f, 1600)) updateLook { it.copy(playerBg = com.glow.player.data.PlayerBg.IMAGE) }.also { playerBgVersion.value = System.currentTimeMillis() }
+            else _messages.tryEmit("Не получилось открыть картинку")
+        }
+    }
+
+    /** Меняется, когда картинка фона плеера перезаписана. */
+    val playerBgVersion = MutableStateFlow(0L)
+    val playerBgFile: java.io.File get() = java.io.File(app.filesDir, "player_background.jpg")
+
+    fun setPlaylistCover(id: String, uri: Uri) {
+        viewModelScope.launch {
+            if (saveImage(uri, playlistLooks.coverFile(id), 800)) playlistLooks.coverChanged(id, true)
+            else _messages.tryEmit("Не получилось открыть картинку")
+        }
+    }
+
+    fun clearPlaylistCover(id: String) {
+        viewModelScope.launch(Dispatchers.IO) { playlistLooks.coverFile(id).delete(); playlistLooks.coverChanged(id, false) }
+    }
+
+    fun setPlaylistColor(id: String, color: Int?) { viewModelScope.launch { playlistLooks.setColor(id, color) } }
+
+    // ---------- Свой фон ----------
+
+    /** Копирует картинку в папку приложения, уменьшив до ~1600 px: фон не зависит от галереи и не тормозит. */
+    fun setCustomBackground(uri: Uri) {
+        viewModelScope.launch {
+            val path = withContext(Dispatchers.IO) {
+                runCatching {
+                    val cr = app.contentResolver
+                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    cr.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, bounds) }
+                    var sample = 1
+                    while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 1600) sample *= 2
+                    val bmp = cr.openInputStream(uri)?.use {
+                        android.graphics.BitmapFactory.decodeStream(it, null, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+                    } ?: return@runCatching null
+                    // Учитываем поворот из EXIF (фото с телефона).
+                    val rotation = cr.openInputStream(uri)?.use {
+                        when (android.media.ExifInterface(it).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1)) {
+                            6 -> 90f; 3 -> 180f; 8 -> 270f; else -> 0f
+                        }
+                    } ?: 0f
+                    val out = if (rotation != 0f) {
+                        android.graphics.Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, android.graphics.Matrix().apply { postRotate(rotation) }, true)
+                    } else bmp
+                    val file = java.io.File(app.filesDir, "background.jpg")
+                    file.outputStream().use { out.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, it) }
+                    file.absolutePath
+                }.getOrNull()
+            }
+            if (path == null) { _messages.tryEmit("Не получилось открыть картинку"); return@launch }
+            // Метка времени в конце — чтобы новая картинка с тем же именем точно перечиталась.
+            updateSettings { it.copy(customBg = "$path#${System.currentTimeMillis()}") }
+        }
+    }
+
+    fun clearCustomBackground() {
+        updateSettings { it.copy(customBg = "") }
+        viewModelScope.launch(Dispatchers.IO) { runCatching { java.io.File(app.filesDir, "background.jpg").delete() } }
+    }
+
+    // ---------- Звонок и «Поделиться» ----------
+
+    fun shareTrack(track: Track) {
+        val send = android.content.Intent(android.content.Intent.ACTION_SEND)
+            .setType(track.mime.ifBlank { "audio/*" })
+            .putExtra(android.content.Intent.EXTRA_STREAM, track.uri)
+            .putExtra(android.content.Intent.EXTRA_TITLE, "${track.artist} — ${track.title}")
+            .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        runCatching {
+            app.startActivity(
+                android.content.Intent.createChooser(send, track.title)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION),
+            )
+        }.onFailure { _messages.tryEmit("Не получилось поделиться") }
+    }
+
+    fun setAsSound(track: Track, type: Int) {
+        if (!android.provider.Settings.System.canWrite(app)) {
+            _messages.tryEmit("Разреши Glow менять системные настройки и нажми ещё раз")
+            runCatching {
+                app.startActivity(
+                    android.content.Intent(android.provider.Settings.ACTION_MANAGE_WRITE_SETTINGS)
+                        .setData(Uri.parse("package:" + app.packageName))
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
+            return
+        }
+        val ok = runCatching { android.media.RingtoneManager.setActualDefaultRingtoneUri(app, type, track.uri) }.isSuccess
+        val what = when (type) {
+            android.media.RingtoneManager.TYPE_NOTIFICATION -> "Звук уведомлений"
+            android.media.RingtoneManager.TYPE_ALARM -> "Звук будильника"
+            else -> "Мелодия звонка"
+        }
+        _messages.tryEmit(if (ok) "$what: «${track.title}»" else "Android не дал поменять звук")
+    }
+
+    // ---------- Онлайн по запросу (LRCLIB, Cover Art Archive) ----------
+
+    private val _onlineBusy = MutableStateFlow(false)
+    val onlineBusy: StateFlow<Boolean> = _onlineBusy
+
+    fun fetchLyricsOnline(track: Track) {
+        if (_onlineBusy.value) return
+        viewModelScope.launch {
+            _onlineBusy.value = true
+            _messages.tryEmit("Ищу текст на LRCLIB…")
+            val text = com.glow.player.data.Online.lyrics(originalTrack(track))
+            _onlineBusy.value = false
+            if (text == null) _messages.tryEmit("Текст не нашёлся")
+            else {
+                saveLyrics(track, text)
+                _messages.tryEmit(if (text.contains(Regex("\\[\\d+:\\d+"))) "Текст с таймингом сохранён" else "Текст сохранён")
+            }
+        }
+    }
+
+    fun fetchCoverOnline(track: Track) {
+        if (_onlineBusy.value) return
+        viewModelScope.launch {
+            _onlineBusy.value = true
+            _messages.tryEmit("Ищу обложку…")
+            val file = com.glow.player.data.Online.cover(app.cacheDir, originalTrack(track))
+            _onlineBusy.value = false
+            if (file == null) { _messages.tryEmit("Обложка не нашлась"); return@launch }
+            // Обложку ставим на весь альбом.
+            val targets = albumTracks(track).ifEmpty { listOf(track) }
+            setCustomCover(targets, Uri.fromFile(file))
+            _messages.tryEmit("Обложка сохранена")
+        }
+    }
+
+    fun clearCustomCover(tracks: List<Track>) {
+        viewModelScope.launch {
+            CustomCovers.clear(app, tracks.map { it.id })
+            _customCovers.update { it - tracks.map { t -> t.id }.toSet() }
+            refreshQueueArtwork(tracks.map { it.id }.toSet())
+        }
+    }
+
+    /** Сохранить свои теги. Пустое поле = вернуть значение из файла. */
+    fun editTags(track: Track, title: String, artist: String, album: String, genre: String) {
+        val original = allTracks.value.firstOrNull { it.id == track.id } ?: track
+        fun pick(v: String, orig: String) = v.trim().takeIf { it.isNotEmpty() && it != orig }
+        val edit = TagEdit(pick(title, original.title), pick(artist, original.artist), pick(album, original.album), pick(genre, original.genre))
+        val finalEdit = if (edit == TagEdit()) null else edit
+        store.setTags(track.id, finalEdit)
+        byId = byId + (track.id.toString() to (finalEdit?.applyTo(original) ?: original))
+        refreshQueueArtwork(setOf(track.id))
+    }
+
+    // ---------- Запись тегов в файл ----------
+
+    /** Запрос разрешения Android на изменение/удаление файлов (показывает системный диалог). */
+    val writeRequests = kotlinx.coroutines.flow.MutableSharedFlow<android.content.IntentSender>(extraBufferCapacity = 1)
+    /** Что сделать после ответа на системный диалог. */
+    private var pendingAction: (suspend (Boolean) -> Unit)? = null
+
+    fun writeTagsToFile(track: Track, fields: com.glow.player.data.TagWriter.Fields) = writeTags(listOf(track), fields, batch = false, cover = null)
+
+    /**
+     * Запись тегов (и обложки) сразу в несколько файлов. В пакетном режиме меняются только заполненные поля.
+     * Android спрашивает разрешение один раз на все файлы.
+     */
+    fun writeTags(list: List<Track>, fields: com.glow.player.data.TagWriter.Fields, batch: Boolean, cover: Uri?) {
+        val targets = list.filterNot { it.isCue }.map { originalTrack(it) }
+        if (targets.isEmpty()) { _messages.tryEmit("Треки из CUE — теги хранятся в файле .cue"); return }
+        viewModelScope.launch {
+            _messages.tryEmit(if (targets.size > 1) "Готовлю ${targets.size} файлов…" else "Готовлю файл…")
+            val coverFile = cover?.let { u ->
+                withContext(Dispatchers.IO) {
+                    val bmp = decodeScaled(u, 1000) ?: return@withContext null
+                    java.io.File(app.cacheDir, "tagcover.jpg").also { f -> f.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, it) } }
+                }
+            }
+            val prepared = ArrayList<Pair<Track, java.io.File>>()
+            var failed = 0
+            targets.forEachIndexed { i, t ->
+                com.glow.player.data.TagWriter.prepare(app, t, fields, batch, coverFile, slot = i)
+                    .onSuccess { prepared += t to it }
+                    .onFailure { failed++; com.glow.player.data.Diag.log("tags", "${t.fileName}: ${it.message}") }
+            }
+            if (prepared.isEmpty()) { _messages.tryEmit("Эти форматы не получилось изменить"); return@launch }
+            val commit: suspend (Boolean) -> Unit = { granted ->
+                if (!granted) _messages.tryEmit("Файлы не изменены")
+                else {
+                    var ok = 0
+                    prepared.forEach { (t, f) ->
+                        runCatching { com.glow.player.data.TagWriter.commit(app, t.uri, f) }
+                            .onSuccess {
+                                ok++
+                                store.setTags(t.id, null)
+                                runCatching { app.contentResolver.notifyChange(t.uri, null) }
+                            }
+                            .onFailure { com.glow.player.data.Diag.log("tags", "запись ${t.fileName}: ${it.message}") }
+                    }
+                    if (coverFile != null) com.glow.player.data.Artwork.invalidate(prepared.map { it.first.id })
+                    _messages.tryEmit(
+                        if (prepared.size == 1 && ok == 1) "Теги записаны в файл"
+                        else "Записано файлов: $ok из ${targets.size}" + if (failed > 0) " · не поддерживается: $failed" else "",
+                    )
+                    kotlinx.coroutines.delay(1500)
+                    loadLibrary(force = true)
+                }
+            }
+            requestFileAccess(prepared.map { it.first.uri }, write = true, commit)
+        }
+    }
+
+    /** Спрашивает у Android разрешение на файлы и выполняет [action]. */
+    private suspend fun requestFileAccess(uris: List<Uri>, write: Boolean, action: suspend (Boolean) -> Unit) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            pendingAction = action
+            val req = if (write) MediaStore.createWriteRequest(app.contentResolver, uris) else MediaStore.createDeleteRequest(app.contentResolver, uris)
+            writeRequests.tryEmit(req.intentSender)
+        } else {
+            try {
+                action(true)
+            } catch (e: SecurityException) {
+                val rse = if (Build.VERSION.SDK_INT >= 29) e as? android.app.RecoverableSecurityException else null
+                if (rse != null) { pendingAction = action; writeRequests.tryEmit(rse.userAction.actionIntent.intentSender) }
+                else _messages.tryEmit("Android не дал изменить файл")
+            }
+        }
+    }
+
+    /** Вызывается после системного диалога разрешения. */
+    fun onWritePermission(granted: Boolean) {
+        val a = pendingAction ?: return
+        pendingAction = null
+        viewModelScope.launch { runCatching { a(granted) }.onFailure { _messages.tryEmit("Не получилось изменить файлы") } }
+    }
+
+    fun resetTags(track: Track) {
+        store.setTags(track.id, null)
+        byId = byId + (track.id.toString() to originalTrack(track))
+        refreshQueueArtwork(setOf(track.id))
+    }
+
+    fun originalTrack(track: Track): Track = allTracks.value.firstOrNull { it.id == track.id } ?: track
+
+    fun albumTracks(track: Track): List<Track> =
+        if (track.albumId == 0L) listOf(track)
+        else tracks.value.filter { it.albumId == track.albumId }.sortedWith(compareBy({ it.trackNumber }, { it.title }))
+
+    /** Обновляем обложку в шторке и на экране блокировки, не прерывая музыку. */
+    private fun refreshQueueArtwork(ids: Set<Long>) {
+        val c = controller ?: return
+        for (i in 0 until c.mediaItemCount) {
+            val track = byId[c.getMediaItemAt(i).mediaId] ?: continue
+            if (track.id in ids) c.replaceMediaItem(i, item(track))
+        }
+    }
+
+    private suspend fun loadCustomCoverIds(): Set<Long> = withContext(Dispatchers.IO) {
+        File(app.filesDir, "covers").list()
+            ?.mapNotNull { it.removeSuffix(".jpg").toLongOrNull() }
+            ?.toSet()
+            ?: emptySet()
+    }
+
+    // ---------- Таймер сна ----------
+
+    /** Таймер по времени: последние 30 секунд музыка плавно затихает. */
+    fun setSleepTimer(minutes: Int?) {
+        sleepJob?.cancel()
+        sleepJob = null
+        sleepMode = SleepMode.TIME
+        controller?.volume = 1f
+        if (minutes == null || minutes <= 0) {
+            _player.update { it.copy(sleepAt = null, sleepLabel = null) }
+            return
+        }
+        val total = minutes * 60_000L
+        val at = System.currentTimeMillis() + total
+        _player.update { it.copy(sleepAt = at, sleepLabel = null) }
+        sleepJob = viewModelScope.launch {
+            val fade = 30_000L.coerceAtMost(total / 2)
+            delay(total - fade)
+            val steps = 60
+            for (i in 1..steps) {
+                controller?.volume = 1f - i / steps.toFloat()
+                delay(fade / steps)
+            }
+            controller?.pause()
+            controller?.volume = 1f
+            _player.update { it.copy(sleepAt = null, sleepLabel = null) }
+        }
+    }
+
+    /** Остановиться в конце текущего трека или через N треков. */
+    fun setSleepAfterTracks(count: Int) {
+        sleepJob?.cancel()
+        sleepJob = null
+        sleepMode = if (count <= 1) SleepMode.END_OF_TRACK else SleepMode.AFTER_TRACKS
+        sleepTracksLeft = count.coerceAtLeast(1)
+        _player.update { it.copy(sleepAt = null, sleepLabel = sleepLabelFor(sleepTracksLeft)) }
+    }
+
+    private fun sleepLabelFor(left: Int) = if (left <= 1) "до конца трека" else "ещё ${tracksWordShort(left)}"
+    private fun tracksWordShort(n: Int): String {
+        val m10 = n % 10
+        val m100 = n % 100
+        return "$n " + when {
+            m10 == 1 && m100 != 11 -> "трек"
+            m10 in 2..4 && m100 !in 12..14 -> "трека"
+            else -> "треков"
+        }
+    }
+
+    private fun handleSleepOnTransition(reason: Int) {
+        if (_player.value.sleepLabel == null) return
+        if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) return
+        sleepTracksLeft--
+        if (sleepTracksLeft <= 0) {
+            val c = controller ?: return
+            c.pause()
+            // Возвращаемся к началу трека, который не успел начаться.
+            c.seekTo(0L)
+            _player.update { it.copy(sleepLabel = null) }
+        } else {
+            _player.update { it.copy(sleepLabel = sleepLabelFor(sleepTracksLeft)) }
+        }
+    }
+
+    // ---------- Настройки ----------
+
+    // ---------- M3U и синхронизация с ПК ----------
+
+    private suspend fun readText(uri: Uri): String? = withContext(Dispatchers.IO) {
+        runCatching { app.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) } }.getOrNull()
+    }
+
+    private suspend fun writeText(uri: Uri, text: String): Boolean = withContext(Dispatchers.IO) {
+        runCatching { app.contentResolver.openOutputStream(uri, "wt")?.use { it.write(text.toByteArray(Charsets.UTF_8)) } != null }.getOrDefault(false)
+    }
+
+    /** Плейлист (или очередь, если id = null) в файл .m3u8. */
+    fun exportM3u(playlistId: String?, uri: Uri) {
+        viewModelScope.launch {
+            val byId = tracks.value.associateBy { it.id }
+            val p = playlists.value.firstOrNull { it.id == playlistId }
+            val list = p?.trackIds?.mapNotNull { byId[it] } ?: queueTracks()
+            val ok = writeText(uri, com.glow.player.data.M3u.export(list, p?.name ?: "Очередь"))
+            _messages.tryEmit(if (ok) "Плейлист сохранён · ${list.size}" else "Не получилось записать файл")
+        }
+    }
+
+    fun importM3u(uri: Uri) {
+        viewModelScope.launch {
+            val text = readText(uri) ?: run { _messages.tryEmit("Не получилось прочитать файл"); return@launch }
+            val (title, entries) = com.glow.player.data.M3u.parse(text)
+            val matcher = com.glow.player.data.TrackMatcher(tracks.value)
+            val ids = entries.mapNotNull { e -> matcher.find(e.title, e.artist, e.durationMs, e.path)?.id }
+            if (ids.isEmpty()) { _messages.tryEmit("В медиатеке не нашлось треков из плейлиста"); return@launch }
+            val fileName = androidx.documentfile.provider.DocumentFile.fromSingleUri(app, uri)?.name?.substringBeforeLast('.')
+            val name = title ?: fileName ?: "Импорт"
+            store.mergePlaylist(name, ids)
+            val miss = entries.size - ids.size
+            _messages.tryEmit("«$name»: ${ids.size} треков" + if (miss > 0) " · не найдено $miss" else "")
+        }
+    }
+
+    fun exportSync(uri: Uri) {
+        viewModelScope.launch {
+            val json = withContext(Dispatchers.Default) {
+                com.glow.player.data.SyncFile.export(tracks.value, playlists.value, settings.value.favorites, ratings.value, history.value)
+            }
+            _messages.tryEmit(if (writeText(uri, json)) "Файл синхронизации сохранён" else "Не получилось записать файл")
+        }
+    }
+
+    fun importSync(uri: Uri) {
+        viewModelScope.launch {
+            val text = readText(uri) ?: run { _messages.tryEmit("Не получилось прочитать файл"); return@launch }
+            _messages.tryEmit(applySync(text))
+        }
+    }
+
+    /** Слияние данных из файла синхронизации (из файла или по Wi-Fi от ПК). Возвращает итог для показа. */
+    suspend fun applySync(text: String): String {
+        val r = withContext(Dispatchers.Default) {
+            runCatching { com.glow.player.data.SyncFile.parse(text, tracks.value) }.getOrNull()
+        } ?: return "Это не файл синхронизации Glow"
+        return withContext(Dispatchers.Main) {
+            var created = 0
+            r.playlists.forEach { (name, ids) -> if (ids.isNotEmpty() && store.mergePlaylist(name, ids)) created++ }
+            if (r.favorites.isNotEmpty()) updateSettings { s -> s.copy(favorites = s.favorites + r.favorites.map { it.toString() }) }
+            // Оценку с другого устройства берём, только если здесь трек ещё не оценён.
+            r.ratings.forEach { (id, stars) -> if ((ratings.value[id] ?: 0) == 0 && stars > 0) ratingStore.set(id, stars) }
+            store.mergeHistory(r.plays)
+            "Синхронизировано: плейлистов ${r.playlists.size} (новых $created), избранное ${r.favorites.size}, оценки ${r.ratings.size}"
+        }
+    }
+
+    private suspend fun syncJson(): String = withContext(Dispatchers.Default) {
+        com.glow.player.data.SyncFile.export(tracks.value, playlists.value, settings.value.favorites, ratings.value, history.value)
+    }
+
+    // ---------- Перевод текста ----------
+
+    private val _translation = MutableStateFlow<List<String>?>(null)
+    /** Перевод текущей песни: строки по порядку, как у текста. */
+    val translation: StateFlow<List<String>?> = _translation
+
+    private fun translationFile(id: Long) = java.io.File(java.io.File(app.filesDir, "translations").apply { mkdirs() }, "$id.txt")
+
+    fun saveTranslation(track: Track, text: String) {
+        val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        if (lines.isEmpty()) { _messages.tryEmit("В буфере нет текста перевода"); return }
+        viewModelScope.launch(Dispatchers.IO) { runCatching { translationFile(track.id).writeText(lines.joinToString("\n")) } }
+        _translation.value = lines
+        _messages.tryEmit("Перевод добавлен · ${lines.size} строк")
+    }
+
+    fun clearTranslation(track: Track) {
+        viewModelScope.launch(Dispatchers.IO) { translationFile(track.id).delete() }
+        _translation.value = null
+    }
+
+    // ---------- Дубликаты ----------
+
+    /** Группы одинаковых треков: название и исполнитель совпадают (с учётом транслита), длительность ±3 с. */
+    suspend fun findDuplicates(): List<List<Track>> = withContext(Dispatchers.Default) {
+        tracks.value.filter { !it.isCue }
+            .groupBy { com.glow.player.data.Fuzzy.norm(it.title) + "|" + com.glow.player.data.Fuzzy.norm(it.artist) }
+            .values.filter { it.size > 1 }
+            .flatMap { g ->
+                val sorted = g.sortedBy { it.durationMs }
+                val out = ArrayList<MutableList<Track>>()
+                sorted.forEach { t ->
+                    val last = out.lastOrNull()
+                    if (last != null && kotlin.math.abs(last.last().durationMs - t.durationMs) <= 3000) last += t else out += mutableListOf(t)
+                }
+                out.filter { it.size > 1 }
+            }
+            .sortedBy { it.first().artist.lowercase() }
+    }
+
+    /** Удалить файлы с телефона (Android спросит подтверждение). Плейлисты и история переедут на оставшуюся копию. */
+    fun deleteFiles(all: List<Track>, keepFor: Map<Long, Long> = emptyMap()) {
+        // Треки из .cue — куски одного большого файла, их отсюда не удаляем.
+        val list = all.filter { !it.isCue }.distinctBy { it.uri }
+        if (list.isEmpty()) { if (all.isNotEmpty()) _messages.tryEmit("Треки из .cue так не удаляются"); return }
+        viewModelScope.launch {
+            requestFileAccess(list.map { it.uri }, write = false) { granted ->
+                if (!granted) { _messages.tryEmit("Файлы не удалены"); return@requestFileAccess }
+                if (Build.VERSION.SDK_INT < 30) {
+                    withContext(Dispatchers.IO) { list.forEach { t -> app.contentResolver.delete(t.uri, null, null) } }
+                }
+                // Перенос плейлистов, истории и оценок на копию, которая осталась.
+                keepFor.forEach { (gone, keep) -> runCatching { store.remap(gone, keep) } }
+                // Удалённые насовсем: убрать из очереди, плейлистов, оценок и избранного,
+                // чтобы они не всплыли в «Пропавших файлах».
+                val gone = list.map { it.id }.toHashSet()
+                forgetDeleted(gone, keepFor.keys)
+                _messages.tryEmit("Удалено файлов: ${list.size}")
+                kotlinx.coroutines.delay(800)
+                loadLibrary(force = true)
+            }
+        }
+    }
+
+    /** Удалённые насовсем: убрать из очереди, плейлистов, оценок и избранного, чтобы не всплыли в «Пропавших». */
+    private suspend fun forgetDeleted(gone: Set<Long>, moved: Set<Long> = emptySet()) {
+        dropFromQueue(gone)
+        val forgotten = gone.filter { it !in moved }
+        forgotten.forEach { id ->
+            runCatching { store.forget(id) }
+            runCatching { ratingStore.remove(id) }
+            runCatching { known.drop(id) }
+        }
+        if (forgotten.isNotEmpty()) {
+            val ids = forgotten.map { it.toString() }.toSet()
+            updateSettings { s -> s.copy(favorites = s.favorites - ids) }
+        }
+    }
+
+    // ---------- Обновления с GitHub ----------
+
+    /** Обновление: последняя версия, её APK и записи «что нового» всех версий новее установленной (новые сверху). */
+    data class UpdateInfo(val version: String, val notes: String, val page: String, val apk: String?, val entries: List<Pair<String, String>> = emptyList())
+
+    private val _update = MutableStateFlow<UpdateInfo?>(null)
+    val update: StateFlow<UpdateInfo?> = _update
+
+    /** Окно «Доступна версия» уже закрывали в этом запуске. */
+    private val _updateDismissed = MutableStateFlow(false)
+    val updateDismissed: StateFlow<Boolean> = _updateDismissed
+    fun dismissUpdate() { _updateDismissed.value = true }
+    fun showUpdate() { _updateDismissed.value = false }
+
+    val appVersion: String by lazy { runCatching { app.packageManager.getPackageInfo(app.packageName, 0).versionName }.getOrNull() ?: "?" }
+
+    /**
+     * Проверка выпусков на GitHub. Берём список релизов, а не только последний:
+     * если пропущено несколько версий, в окне видно, что нового в каждой.
+     * Черновики и пре-релизы пропускаем; релиз без APK тоже показываем (ссылкой на страницу).
+     */
+    fun checkUpdates(manual: Boolean) {
+        val repo = settings.value.look.updateRepo.trim().removePrefix("https://github.com/").trim('/')
+        if (repo.count { it == '/' } != 1) { if (manual) _messages.tryEmit("Укажи репозиторий в виде «владелец/репозиторий»"); return }
+        viewModelScope.launch {
+            var error: String? = null
+            val info = withContext(Dispatchers.IO) {
+                runCatching {
+                    val c = (java.net.URL("https://api.github.com/repos/$repo/releases?per_page=30").openConnection() as java.net.HttpURLConnection).apply {
+                        connectTimeout = 8000; readTimeout = 10000
+                        setRequestProperty("Accept", "application/vnd.github+json")
+                        setRequestProperty("User-Agent", "Glow/$appVersion")
+                    }
+                    val code = c.responseCode
+                    if (code == 404) { error = "Репозиторий $repo не найден"; return@runCatching null }
+                    if (code == 403 || code == 429) { error = "GitHub временно ограничил проверки, попробуй позже"; return@runCatching null }
+                    if (code !in 200..299) { error = "GitHub ответил $code"; return@runCatching null }
+                    val text = c.inputStream.bufferedReader().use { it.readText() }
+                    c.disconnect()
+                    val arr = org.json.JSONArray(text)
+                    val releases = (0 until arr.length()).map { arr.getJSONObject(it) }
+                        .filter { !it.optBoolean("draft") && !it.optBoolean("prerelease") }
+                        .map { o -> o to o.optString("tag_name").trim().removePrefix("v").removePrefix("V") }
+                        .filter { (_, v) -> v.isNotBlank() && v.first().isDigit() }
+                        .sortedWith { a, b -> if (newer(a.second, b.second)) -1 else if (newer(b.second, a.second)) 1 else 0 }
+                    if (releases.isEmpty()) { error = "В репозитории пока нет выпусков"; return@runCatching null }
+                    val (top, version) = releases.first()
+                    val assets = top.optJSONArray("assets")
+                    val apk = assets?.let { a -> (0 until a.length()).map { a.getJSONObject(it) }.firstOrNull { it.optString("name").endsWith(".apk", true) }?.optString("browser_download_url") }
+                    val entries = releases.filter { (_, v) -> newer(v, appVersion) }.map { (o, v) -> v to o.optString("body").trim().ifBlank { "Без описания" } }
+                    UpdateInfo(version, top.optString("body"), top.optString("html_url"), apk, entries)
+                }.onFailure { com.glow.player.data.Diag.log("update", it.message ?: "ошибка") }.getOrNull()
+            }
+            updateLook { it.copy(lastUpdateCheck = System.currentTimeMillis()) }
+            when {
+                info == null -> if (manual) _messages.tryEmit(error ?: "Не получилось проверить обновления — нет интернета?")
+                newer(info.version, appVersion) -> {
+                    _update.value = info
+                    if (manual) _updateDismissed.value = false
+                    _messages.tryEmit("Доступна версия ${info.version}")
+                }
+                else -> { _update.value = null; if (manual) _messages.tryEmit("У тебя последняя версия ($appVersion)") }
+            }
+        }
+    }
+
+    private fun newer(remote: String, local: String): Boolean {
+        val r = remote.split('.', '-').map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
+        val l = local.split('.', '-').map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
+        for (i in 0 until maxOf(r.size, l.size)) {
+            val a = r.getOrElse(i) { 0 }
+            val b = l.getOrElse(i) { 0 }
+            if (a != b) return a > b
+        }
+        return false
+    }
+
+    fun openUpdate() {
+        val u = _update.value ?: return
+        runCatching {
+            app.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(u.apk ?: u.page)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+
+    // ---------- Сеть: синхронизация по Wi-Fi и трансляция ----------
+
+    val lanServer: com.glow.player.net.LocalServer by lazy {
+        com.glow.player.net.LocalServer(
+            app,
+            trackById = { id -> byId[id.toString()] ?: allTracks.value.firstOrNull { it.id == id } },
+            syncExport = { syncJson() },
+            syncImport = { body ->
+                val msg = applySync(body)
+                _messages.tryEmit("ПК: $msg")
+                org.json.JSONObject().put("ok", !msg.startsWith("Это не")).put("message", msg).toString()
+            },
+        )
+    }
+    val cast: com.glow.player.cast.CastManager by lazy { com.glow.player.cast.CastManager(app, lanServer) }
+
+    private val _lanSync = MutableStateFlow(false)
+    val lanSync: StateFlow<Boolean> = _lanSync
+
+    fun setLanSync(on: Boolean) {
+        if (on) {
+            if (lanServer.start(advertise = true)) _lanSync.value = true
+            else _messages.tryEmit("Не получилось открыть порт — проверь Wi-Fi")
+        } else {
+            _lanSync.value = false
+            if (cast.state.value == null && !_syncOn.value) lanServer.stop()
+        }
+    }
+
+    // ---------- Синхронизация 2.0: ПК ↔ телефон (протокол API 1) ----------
+
+    val glowSync: com.glow.player.net.GlowSync by lazy {
+        com.glow.player.net.GlowSync(
+            context = app,
+            scope = viewModelScope,
+            version = { appVersion },
+            port = { lanServer.port },
+            localTracks = { tracks.value },
+            onReceived = { viewModelScope.launch { reloadSoon() } },
+            onDeleted = { ids -> viewModelScope.launch { forgetDeleted(ids); reloadSoon() } },
+            askDelete = { list -> viewModelScope.launch { deleteFiles(list) } },
+            dataExport = { kotlinx.coroutines.runBlocking { syncDataExport() } },
+            dataImport = { body ->
+                kotlinx.coroutines.runBlocking {
+                    val n = syncDataImport(body)
+                    _messages.tryEmit("Данные с ПК: ${n.second}")
+                    n.first.toString()
+                }
+            },
+        )
+    }
+
+    private val _syncDataBusy = MutableStateFlow(false)
+    val syncDataBusy: StateFlow<Boolean> = _syncDataBusy
+
+    private suspend fun syncDataExport(): String = withContext(Dispatchers.Default) {
+        com.glow.player.data.SyncData.build(tracks.value, settings.value.favorites, ratings.value, history.value, playlists.value).toString()
+    }
+
+    /** Слить документ другого устройства. Ничего не удаляется. Возвращает итог (JSON) и строку для человека. */
+    private suspend fun syncDataImport(text: String): Pair<org.json.JSONObject, String> {
+        val inc = withContext(Dispatchers.Default) { com.glow.player.data.SyncData.parse(text, tracks.value) }
+        return withContext(Dispatchers.Main) {
+            val favNow = settings.value.favorites
+            val newFav = inc.favorites.map { it.toString() }.filter { it !in favNow }
+            if (newFav.isNotEmpty()) updateSettings { s -> s.copy(favorites = s.favorites + newFav) }
+            var rated = 0
+            inc.ratings.forEach { (id, stars) -> if (stars > (ratings.value[id] ?: 0)) { ratingStore.set(id, stars); rated++ } }
+            val before = history.value.size
+            store.mergeHistory(inc.history)
+            val addedHist = (history.value.size - before).coerceAtLeast(0)
+            var plChanged = 0
+            var plNew = 0
+            inc.playlists.forEach { (name, ids) ->
+                if (ids.isEmpty()) return@forEach
+                val old = playlists.value.firstOrNull { it.name.equals(name, true) }
+                if (store.mergePlaylist(name, ids)) plNew++
+                else if (old != null && ids.any { it !in old.trackIds }) plChanged++
+            }
+            val parts = buildList {
+                if (addedHist > 0) add("в историю +$addedHist")
+                if (newFav.isNotEmpty()) add("в избранное +${newFav.size}")
+                if (rated > 0) add("оценок $rated")
+                if (plNew + plChanged > 0) add("плейлистов ${plNew + plChanged}")
+            }
+            val msg = if (parts.isEmpty()) "нового нет" else parts.joinToString(", ")
+            org.json.JSONObject().put("ok", true).put("message", msg).put("matched", inc.matched)
+                .put("history", addedHist).put("favorites", newFav.size).put("ratings", rated)
+                .put("playlists", plChanged).put("newPlaylists", plNew) to msg
+        }
+    }
+
+    /** Обмен в обе стороны: забрать данные ПК, слить, отдать свои. */
+    fun syncExchangeData() {
+        if (_syncDataBusy.value) return
+        _syncDataBusy.value = true
+        viewModelScope.launch {
+            runCatching {
+                val remote = withContext(Dispatchers.IO) { glowSync.pcData() }
+                val (_, mine) = syncDataImport(remote)
+                val doc = syncDataExport()
+                val res = withContext(Dispatchers.IO) { glowSync.sendData(doc) }
+                "Телефон: $mine. ПК: ${res.optString("message").ifBlank { "готово" }}"
+            }.onSuccess { _messages.tryEmit(it) }
+                .onFailure { _messages.tryEmit("Не удалось обменяться данными: ${it.message}") }
+            _syncDataBusy.value = false
+        }
+    }
+
+    private val _syncOn = MutableStateFlow(false)
+    /** Сервер открыт для ПК (после первого входа на экран синхронизации). */
+    val syncOn: StateFlow<Boolean> = _syncOn
+
+    /** Общий список: ПК + телефон, с пометкой, где лежит каждый трек. */
+    val syncItems: StateFlow<List<com.glow.player.data.SyncItem>?> by lazy {
+        combine(tracks, glowSync.pcLibrary) { list, pc ->
+            if (pc == null) null
+            else {
+                val phone = list.filter { !it.isCue && it.fileName.isNotBlank() }.map { com.glow.player.data.RTrack.of(it) }
+                com.glow.player.data.SyncMatch.merge(pc, phone)
+                    .sortedWith(compareBy({ it.artist.lowercase() }, { it.album.lowercase() }, { it.title.lowercase() }))
+            }
+        }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    }
+
+    private var reloadJob: Job? = null
+    /** Много файлов подряд — перечитываем медиатеку один раз, когда поток утихнет. */
+    private fun reloadSoon() {
+        reloadJob?.cancel()
+        reloadJob = viewModelScope.launch { kotlinx.coroutines.delay(2500); loadLibrary(force = true) }
+    }
+
+    /** Открыть экран синхронизации: поднять сервер и сообщить ПК свой адрес. */
+    fun syncOpen() {
+        lanServer.glow = glowSync
+        if (!lanServer.start()) { _messages.tryEmit("Не получилось открыть порт — проверь Wi-Fi"); return }
+        _syncOn.value = true
+        if (glowSync.peer.value != null) viewModelScope.launch { glowSync.connect() }
+    }
+
+    /** Закрыть телефон для ПК. */
+    fun syncClose() {
+        _syncOn.value = false
+        lanServer.glow = null
+        if (!_lanSync.value && cast.state.value == null) lanServer.stop()
+    }
+
+    fun syncRefresh() { viewModelScope.launch { glowSync.connect() } }
+
+    /** Ссылка из QR-кода или вставленная вручную. */
+    fun syncPair(link: String): Boolean {
+        val p = com.glow.player.net.GlowSync.parseLink(link)
+        if (p == null) { _messages.tryEmit("Это не ссылка Glow для ПК"); return false }
+        glowSync.setPeer(p)
+        syncOpen()
+        return true
+    }
+
+    fun syncForget() {
+        glowSync.setPeer(null)
+        _messages.tryEmit("ПК забыт")
+    }
+
+    /** Скачать выбранное с ПК (то, чего нет на телефоне). */
+    fun syncFetch(items: List<com.glow.player.data.SyncItem>) {
+        val jobs = items.mapNotNull { it.pc?.takeIf { _ -> it.phone == null } }.map { r ->
+            com.glow.player.net.SyncJob(kind = "fetch", title = r.title.ifBlank { r.name }, artist = r.artist, album = r.album, name = r.name, size = r.size, remoteId = r.id)
+        }
+        glowSync.enqueue(jobs)
+        if (jobs.isNotEmpty()) _messages.tryEmit("На телефон: ${jobs.size}")
+    }
+
+    /** Отправить выбранное на ПК (то, чего там нет). */
+    fun syncSend(items: List<com.glow.player.data.SyncItem>) {
+        val jobs = items.mapNotNull { it.phone?.takeIf { _ -> it.pc == null } }.mapNotNull { r ->
+            val id = r.id.toLongOrNull() ?: return@mapNotNull null
+            com.glow.player.net.SyncJob(kind = "send", title = r.title.ifBlank { r.name }, artist = r.artist, album = r.album, name = r.name, size = r.size, trackId = id)
+        }
+        glowSync.enqueue(jobs)
+        if (jobs.isNotEmpty()) _messages.tryEmit("На ПК: ${jobs.size}")
+    }
+
+    /** Удалить выбранное на ПК (в корзину Windows). */
+    fun syncDeleteOnPc(items: List<com.glow.player.data.SyncItem>) {
+        val ids = items.mapNotNull { it.pc?.id }
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) { runCatching { glowSync.deleteOnPc(ids) } }
+            res.onSuccess { r ->
+                val n = r.optJSONArray("deleted")?.length() ?: 0
+                _messages.tryEmit("Удалено на ПК: $n из ${ids.size}")
+            }.onFailure { _messages.tryEmit(it.message ?: "ПК не отвечает") }
+        }
+    }
+
+    /** Удалить выбранное с телефона (Android спросит подтверждение). */
+    fun syncDeleteOnPhone(items: List<com.glow.player.data.SyncItem>) {
+        val ids = items.mapNotNull { it.phone?.id?.toLongOrNull() }.toSet()
+        val list = tracks.value.filter { it.id in ids }
+        if (list.isNotEmpty()) deleteFiles(list)
+    }
+
+    /** Отправить текущую очередь на ТВ/колонку; на телефоне — пауза. */
+    fun castTo(device: com.glow.player.cast.CastDevice) {
+        val c = controller
+        val list = queueTracks().ifEmpty { tracks.value }
+        val i = c?.currentMediaItemIndex?.coerceAtLeast(0) ?: 0
+        val pos = c?.currentPosition ?: 0L
+        c?.pause()
+        cast.play(device, list, i, pos)
+        com.glow.player.data.Diag.log("cast", "${device.kind} «${device.name}», треков ${list.size}")
+    }
+
+    /** Вернуть воспроизведение на телефон — с того же трека и места. */
+    fun stopCast(resumeHere: Boolean) {
+        val (i, pos) = cast.stop()
+        if (!_lanSync.value && !_syncOn.value) lanServer.stop()
+        val c = controller ?: return
+        if (i in 0 until c.mediaItemCount) c.seekTo(i, pos)
+        if (resumeHere) c.play()
+    }
+
+    /** Текущая очередь (вместе с играющим треком) в виде списка треков. */
+    fun queueTracks(): List<Track> {
+        val c = controller ?: return emptyList()
+        val byId = tracks.value.associateBy { it.id.toString() }
+        return (0 until c.mediaItemCount).mapNotNull { byId[c.getMediaItemAt(it).mediaId] }
+    }
+
+    fun saveQueueAsPlaylist(name: String? = null) {
+        val list = queueTracks()
+        if (list.isEmpty()) { _messages.tryEmit("Очередь пуста"); return }
+        val title = name?.takeIf { it.isNotBlank() }
+            ?: "Очередь " + java.text.SimpleDateFormat("dd.MM HH:mm", java.util.Locale.getDefault()).format(java.util.Date())
+        createPlaylist(title, list)
+        _messages.tryEmit("Сохранено: «$title» · ${list.size}")
+    }
+
+    fun rememberSearch(q: String) = updateSettings { st ->
+        st.copy(searchHistory = (listOf(q) + st.searchHistory.filterNot { it.equals(q, true) || q.startsWith(it, true) }).take(12))
+    }
+
+    fun clearSearchHistory() = updateSettings { it.copy(searchHistory = emptyList()) }
+
+    fun updateSettings(transform: (AppSettings) -> AppSettings) {
+        viewModelScope.launch {
+            settingsRepo.update { old ->
+                val n = transform(old)
+                // Эквалайзер для каждого устройства: правки запоминаются за текущими наушниками.
+                val dev = AudioRoute.current.value
+                if (n.deviceEq && dev != null && (!EqProfile.sameEq(old, n) || !old.deviceEq)) {
+                    n.copy(deviceProfiles = n.deviceProfiles + (dev.key to EqProfile.encode(n)))
+                } else {
+                    n
+                }
+            }
+        }
+    }
+
+    // =====================================================================
+    // 1.0 — звук, устройства и удобство
+    // =====================================================================
+
+    val outputs: StateFlow<List<OutputDevice>> = AudioRoute.available
+    val currentOutput: StateFlow<OutputDevice?> = AudioRoute.current
+
+    /** Выбор выхода звука (null — как решит система). */
+    fun chooseOutput(id: Int?) {
+        val c = controller ?: return
+        c.sendCustomCommand(
+            SessionCommand(PlaybackService.CMD_OUTPUT, android.os.Bundle.EMPTY),
+            android.os.Bundle().apply { putInt("id", id ?: -1) },
+        )
+    }
+
+    // ---------- Безопасное обновление библиотеки ----------
+
+    private suspend fun checkMissing(list: List<Track>, announce: Boolean) {
+        if (list.isEmpty()) return
+        known.load()
+        val present = list.map { it.id }.toHashSet()
+        val inPlaylists = HashMap<Long, Int>()
+        store.playlists.value.forEach { p -> p.trackIds.forEach { inPlaylists[it] = (inPlaylists[it] ?: 0) + 1 } }
+        val plays = history.value.groupingBy { it.trackId }.eachCount()
+        val favs = settings.value.favorites.mapNotNull { it.toLongOrNull() }.toSet()
+        val stars = ratings.value
+        val referenced = inPlaylists.keys + plays.keys + favs + stars.keys + store.tags.value.keys
+        val taken = HashSet<Long>()
+        val result = referenced.filter { it !in present && it !in known.ignored }.mapNotNull { id ->
+            val k = known[id] ?: return@mapNotNull null
+            val uses = listOfNotNull(
+                inPlaylists[id]?.let { "в плейлистах: $it" },
+                if (id in favs) "в избранном" else null,
+                plays[id]?.let { "прослушиваний: $it" },
+                stars[id]?.let { "★".repeat(it) },
+            ).joinToString(" · ")
+            val cand = com.glow.player.data.KnownTracks.findCandidate(k, list, taken + present.filter { p -> p in referenced })
+            cand?.let { taken += it.id }
+            com.glow.player.data.MissingTrack(k, uses, cand)
+        }
+        _missing.value = result
+        known.remember(list)
+        if (announce && result.isNotEmpty()) {
+            val found = result.count { it.candidate != null }
+            _messages.tryEmit(
+                if (found > 0) "Пропали треки: ${result.size}, нашёл, куда переехали: $found — Настройки → Пропавшие треки"
+                else "Пропали треки: ${result.size} — посмотри в Настройках",
+            )
+        }
+    }
+
+    /** Перенести всё, что было у старого файла, на новый. */
+    fun relink(m: com.glow.player.data.MissingTrack, target: Track) {
+        val old = m.known.id
+        val new = target.id
+        viewModelScope.launch {
+            store.remap(old, new)
+            ratingStore.remap(old, new)
+            updateSettings { s ->
+                if (old.toString() in s.favorites) s.copy(favorites = s.favorites - old.toString() + new.toString()) else s
+            }
+            withContext(Dispatchers.IO) {
+                CustomCovers.file(app, old).takeIf { it.exists() }?.renameTo(CustomCovers.file(app, new))
+                val dir = java.io.File(app.filesDir, "lyrics")
+                java.io.File(dir, "$old.lrc").takeIf { it.exists() }?.renameTo(java.io.File(dir, "$new.lrc"))
+            }
+            _customCovers.value = loadCustomCoverIds()
+            known.drop(old)
+            _missing.value = _missing.value.filter { it.known.id != old }
+        }
+    }
+
+    fun relinkAll() {
+        _missing.value.forEach { m -> m.candidate?.let { relink(m, it) } }
+    }
+
+    /** Трек удалён насовсем — убрать отовсюду. */
+    fun forgetMissing(m: com.glow.player.data.MissingTrack) {
+        val id = m.known.id
+        viewModelScope.launch {
+            store.forget(id)
+            ratingStore.remove(id)
+            updateSettings { s -> s.copy(favorites = s.favorites - id.toString()) }
+            known.drop(id)
+            _missing.value = _missing.value.filter { it.known.id != id }
+        }
+    }
+
+    /** Оставить как есть и больше не спрашивать. */
+    fun ignoreMissing(m: com.glow.player.data.MissingTrack) {
+        viewModelScope.launch {
+            known.ignore(m.known.id)
+            _missing.value = _missing.value.filter { it.known.id != m.known.id }
+        }
+    }
+
+    fun setRating(track: Track, stars: Int) {
+        val cur = ratings.value[track.id] ?: 0
+        // Повторное нажатие на ту же звезду снимает оценку.
+        val next = if (cur == stars) 0 else stars
+        viewModelScope.launch { ratingStore.set(track.id, next) }
+    }
+
+    /** Профиль AutoEQ из файла: ParametricEQ.txt → фильтры, GraphicEQ.txt → 10 полос. */
+    fun importAutoEq(uri: Uri) {
+        viewModelScope.launch {
+            val (text, name) = withContext(Dispatchers.IO) {
+                val txt = runCatching { app.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } }.getOrNull()
+                val n = runCatching {
+                    app.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) c.getString(0) else null
+                    }
+                }.getOrNull().orEmpty()
+                txt to n
+            }
+            val parsed = text?.let { com.glow.player.ui.AutoEq.parse(it) }
+            if (parsed == null) {
+                _messages.tryEmit("Это не похоже на профиль AutoEQ")
+                return@launch
+            }
+            val title = name.substringBeforeLast('.').replace(" ParametricEQ", "").replace(" GraphicEQ", "").trim()
+            updateSettings { s ->
+                if (parsed.filters != null) {
+                    s.copy(parametric = true, peqFilters = parsed.filters, preampDb = parsed.preamp.coerceIn(-12f, 6f), peqName = title, eqEnabled = true)
+                } else {
+                    s.copy(parametric = false, eqBands = parsed.bands ?: s.eqBands, preampDb = parsed.preamp.coerceIn(-12f, 6f), eqPreset = title.ifBlank { "AutoEQ" }, eqEnabled = true)
+                }
+            }
+            _messages.tryEmit("Профиль «${title.ifBlank { "AutoEQ" }}» загружен")
+        }
+    }
+
+    fun notify(message: String) {
+        _messages.tryEmit(message)
+    }
+
+    fun playPlaylist(id: String) {
+        val p = store.playlists.value.firstOrNull { it.id == id } ?: return
+        val list = tracksByIds(p.trackIds)
+        if (list.isNotEmpty()) play(list, 0)
+    }
+
+    // ---------- Скорость и тон ----------
+
+    fun setSpeed(speed: Float, pitch: Float) {
+        val sp = speed.coerceIn(0.5f, 2.5f)
+        val pi = pitch.coerceIn(0.5f, 2f)
+        controller?.playbackParameters = PlaybackParameters(sp, pi)
+        updateSettings { it.copy(speed = sp, pitch = pi) }
+    }
+
+    // ---------- Повтор отрезка A–B ----------
+
+
+    /** Первое нажатие — точка A, второе — B (повтор пошёл), третье — сброс. */
+    fun markAB() {
+        val c = controller ?: return
+        val pos = c.currentPosition
+        val (a, b) = _ab.value
+        _ab.value = when {
+            a == null -> pos to null
+            b == null -> if (pos > a + 500) a to pos else null to null
+            else -> null to null
+        }
+        when {
+            _ab.value.second != null -> _messages.tryEmit("Повтор A–B включён")
+            _ab.value.first != null -> _messages.tryEmit("Точка A поставлена — теперь отметь B")
+            else -> _messages.tryEmit("Повтор A–B выключен")
+        }
+    }
+
+    private fun checkAB(c: MediaController) {
+        val (a, b) = _ab.value
+        if (a != null && b != null && c.currentPosition >= b) c.seekTo(a)
+    }
+
+    // ---------- Закладки и продолжение длинных треков ----------
+
+
+    fun addBookmark() {
+        val c = controller ?: return
+        val id = c.currentMediaItem?.mediaId?.toLongOrNull() ?: return
+        val pos = c.currentPosition
+        viewModelScope.launch { positions.addBookmark(id, pos) }
+        _messages.tryEmit("Закладка на ${com.glow.player.ui.formatTime(pos)}")
+    }
+
+    fun removeBookmark(trackId: Long, ms: Long) {
+        viewModelScope.launch { positions.removeBookmark(trackId, ms) }
+    }
+
+    private fun rememberLongPosition(c: MediaController) {
+        if (!settings.value.resumeLong) return
+        val id = c.currentMediaItem?.mediaId?.toLongOrNull() ?: return
+        val dur = c.duration
+        if (dur < longTrackMs) return
+        val pos = c.currentPosition
+        positions.setResume(id, if (pos > dur - 30_000L || pos < 10_000L) null else pos)
+    }
+
+    private fun resumeLongTrack(c: MediaController) {
+        if (!settings.value.resumeLong) return
+        val id = c.currentMediaItem?.mediaId?.toLongOrNull() ?: return
+        val saved = positions.resume.value[id] ?: return
+        viewModelScope.launch {
+            // Длительность становится известна чуть позже перехода.
+            delay(350)
+            val dur = c.duration
+            if (dur >= longTrackMs && saved in 10_000L until dur - 30_000L && c.currentPosition < 5_000L) {
+                c.seekTo(saved)
+                _messages.tryEmit("Продолжаю с ${com.glow.player.ui.formatTime(saved)}")
+            }
+        }
+    }
+
+    // ---------- Голос: «включи … в Glow» ----------
+
+    /** Поиск отдаём сессии — она ищет по медиатеке так же, как для Android Auto. */
+    fun playFromSearch(query: String) {
+        val c = controller ?: run {
+            pendingSearch = query
+            return
+        }
+        c.setMediaItem(
+            MediaItem.Builder()
+                .setRequestMetadata(MediaItem.RequestMetadata.Builder().setSearchQuery(query).build())
+                .build(),
+        )
+        c.prepare()
+        c.play()
+    }
+
+
+    // ---------- Будильник ----------
+
+
+    fun scheduleAlarm() {
+        viewModelScope.launch { AlarmScheduler.schedule(app, settingsRepo.settings.first()) }
+    }
+
+    fun alarmTracks(s: AppSettings): List<Track> {
+        val all = tracks.value
+        val fav = all.filter { it.id.toString() in s.favorites }
+        return when {
+            s.alarmSource == "fav" -> fav
+            s.alarmSource.isNotBlank() -> store.playlists.value.firstOrNull { it.id == s.alarmSource }?.let { tracksByIds(it.trackIds) } ?: fav
+            else -> com.glow.player.data.Insights.timeMix(history.value, all.associateBy { it.id }, com.glow.player.data.TimeSlot.MORNING)
+        }.ifEmpty { fav }.ifEmpty { all }
+    }
+
+    /** Будильник сработал: играем с плавным нарастанием, следующий ставим сразу. */
+    fun startAlarm() {
+        if (_alarmRinging.value) return
+        _alarmRinging.value = true
+        alarmJob?.cancel()
+        alarmJob = viewModelScope.launch {
+            val s = settingsRepo.settings.first()
+            AlarmScheduler.schedule(app, s)
+            var c = controller
+            var wait = 0
+            while ((c == null || tracks.value.isEmpty()) && wait < 40) {
+                delay(250)
+                c = controller
+                wait++
+            }
+            c ?: return@launch
+            val list = alarmTracks(s)
+            if (list.isEmpty()) return@launch
+            c.volume = 0f
+            play(smartOrder(list), 0)
+            val steps = (s.alarmRampSec.coerceAtLeast(5) * 1000L / 250L).toInt()
+            for (i in 1..steps) {
+                delay(250)
+                c.volume = (i.toFloat() / steps).let { it * it }
+            }
+            c.volume = 1f
+        }
+    }
+
+    fun stopAlarm(snooze: Boolean = false) {
+        alarmJob?.cancel()
+        _alarmRinging.value = false
+        controller?.let {
+            it.pause()
+            it.volume = 1f
+        }
+        if (snooze) {
+            AlarmScheduler.snooze(app, 10)
+            _messages.tryEmit("Разбужу через 10 минут")
+        }
+    }
+
+    // ---------- Профили оформления ----------
+
+
+    fun saveProfile(name: String) {
+        val n = name.trim().ifBlank { return }
+        viewModelScope.launch {
+            profiles.save(n, settingsRepo.settings.first())
+            _messages.tryEmit("Профиль «$n» сохранён")
+        }
+    }
+
+    fun applyProfile(name: String) = updateSettings { profiles.applyTo(name, it) }
+
+    fun deleteProfile(name: String) {
+        viewModelScope.launch { profiles.delete(name) }
+    }
+
+    // ---------- Резервная копия ----------
+
+    fun exportBackup(uri: Uri) {
+        viewModelScope.launch {
+            saveResume()
+            flushListening()
+            _messages.tryEmit(if (Backup.export(app, uri)) "Копия сохранена" else "Не получилось сохранить копию")
+        }
+    }
+
+    fun importBackup(uri: Uri) {
+        viewModelScope.launch {
+            if (Backup.import(app, uri)) {
+                _messages.tryEmit("Восстановлено — перезапускаю")
+                delay(900)
+                Backup.restartApp(app)
+            } else {
+                _messages.tryEmit("Это не похоже на копию Glow")
+            }
+        }
+    }
+
+    fun setBackupFolder(uri: Uri) {
+        runCatching {
+            app.contentResolver.takePersistableUriPermission(
+                uri,
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        }
+        updateSettings { it.copy(backupFolder = uri.toString()) }
+        AutoBackupWorker.schedule(app)
+        backupNow(uri.toString())
+    }
+
+    fun clearBackupFolder() {
+        updateSettings { it.copy(backupFolder = "") }
+        AutoBackupWorker.cancel(app)
+    }
+
+    fun backupNow(folder: String = settings.value.backupFolder) {
+        if (folder.isBlank()) return
+        viewModelScope.launch {
+            _messages.tryEmit(if (Backup.toFolder(app, folder)) "Копия в папке обновлена" else "Нет доступа к папке копий")
+        }
+    }
+
+    // ---------- Свой шрифт ----------
+
+    private val _fontVersion = MutableStateFlow(0)
+    /** Растёт после загрузки нового файла шрифта — интерфейс перечитывает его. */
+    val fontVersion: StateFlow<Int> = _fontVersion
+
+    fun importFont(uri: Uri) {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    val target = File(app.filesDir, "custom_font")
+                    app.contentResolver.openInputStream(uri)?.use { input ->
+                        target.outputStream().use { input.copyTo(it) }
+                    } != null
+                }.getOrDefault(false)
+            }
+            if (ok) {
+                _fontVersion.value = _fontVersion.value + 1
+                settingsRepo.update { it.copy(font = com.glow.player.data.FontChoice.CUSTOM) }
+            }
+        }
+    }
+
+    // ---------- Звук ----------
+
+    /** Живой предпросмотр эквалайзера во время перетаскивания, без записи в настройки. */
+    fun previewEq(bands: List<Float>? = null, preamp: Float? = null, balance: Float? = null) {
+        AudioFx.preview(bands = bands?.toFloatArray(), preamp = preamp, balance = balance)
+    }
+
+    /** Добавить в избранное сразу несколько (уже добавленные не трогаем). */
+    fun addFavorites(list: List<Track>) {
+        if (list.isEmpty()) return
+        updateSettings { s -> s.copy(favorites = s.favorites + list.map { it.id.toString() }) }
+    }
+
+    fun toggleFavorite(track: Track) {
+        viewModelScope.launch { settingsRepo.toggleFavorite(track.id) }
+    }
+
+    fun clearHistory() = store.clearHistory()
+
+    // ---------- Внутреннее ----------
+
+    /** Трек засчитывается как прослушанный после 30 секунд (или половины, если он короче минуты). */
+    private fun trackListening(c: MediaController) {
+        listenedForCurrent += TICK_MS
+        pendingListening += TICK_MS
+        if (!countedCurrent) {
+            val dur = c.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
+            val need = minOf(30_000L, dur / 2)
+            if (listenedForCurrent >= need) {
+                countedCurrent = true
+                c.currentMediaItem?.mediaId?.toLongOrNull()?.let(store::recordPlay)
+            }
+        }
+    }
+
+    private fun flushListening() {
+        if (pendingListening > 0) {
+            store.addListening(pendingListening)
+            pendingListening = 0L
+            store.flushListening()
+        }
+    }
+
+    private fun trackOf(item: MediaItem): Track = byId[item.mediaId] ?: item.toFallbackTrack()
+
+    private fun sync() {
+        val c = controller ?: return
+        val timeline = c.currentTimeline
+        val idx = c.currentMediaItemIndex
+        val upNext = ArrayList<QueueEntry>()
+        if (!timeline.isEmpty && idx in 0 until timeline.windowCount) {
+            var i = timeline.getNextWindowIndex(idx, Player.REPEAT_MODE_OFF, c.shuffleModeEnabled)
+            while (i != C.INDEX_UNSET && upNext.size < 300) {
+                val mi = c.getMediaItemAt(i)
+                upNext += QueueEntry(i, trackOf(mi), mi.mediaId in pinned)
+                i = timeline.getNextWindowIndex(i, Player.REPEAT_MODE_OFF, c.shuffleModeEnabled)
+            }
+        }
+        val next = _player.value.copy(
+            current = c.currentMediaItem?.let(::trackOf),
+            isPlaying = c.isPlaying,
+            shuffle = c.shuffleModeEnabled,
+            repeatMode = c.repeatMode,
+            currentIndex = idx,
+            queueSize = c.mediaItemCount,
+            upNext = upNext,
+        )
+        // Не пересоздаём состояние, если ничего не поменялось, — меньше лишних перерисовок.
+        if (next != _player.value) _player.value = next
+        _position.value = Position(c.currentPosition, c.duration.coerceAtLeast(0L))
+    }
+
+    /**
+     * «Продолжать похожими»: когда очередь кончается, добавляем 10 треков с наибольшим «баллом похожести».
+     * Учитываются исполнитель, жанр, альбом, что ты слушал рядом с этим треком, избранное,
+     * частота прослушиваний, пропуски и характер звука (энергия, яркость, темп).
+     */
+    /** Радио по треку: сам трек и бесконечное продолжение похожими. */
+    fun startRadio(seed: Track) {
+        val c = controller ?: return
+        val pool = tracks.value.filter { it.id != seed.id }
+        c.shuffleModeEnabled = false
+        c.repeatMode = Player.REPEAT_MODE_OFF
+        play(listOf(seed) + rankSimilar(seed, pool, 24), 0)
+        radio = true
+        _messages.tryEmit("Радио: ${seed.title}")
+    }
+
+    private fun maybeExtendQueue() {
+        val c = controller ?: return
+        if (!(settings.value.autoContinue || radio) || c.repeatMode != Player.REPEAT_MODE_OFF) return
+        if (c.hasNextMediaItem()) return
+        val current = c.currentMediaItem?.let { byId[it.mediaId] } ?: return
+        val inQueue = (0 until c.mediaItemCount).map { c.getMediaItemAt(it).mediaId }.toHashSet()
+        var pool = tracks.value.filter { it.id.toString() !in inQueue }
+        // «Не повторять трек N часов»: убираем недавно звучавшее, если останется из чего выбрать.
+        val hours = settings.value.noRepeatHours
+        if (hours > 0) {
+            val since = System.currentTimeMillis() - hours * 3_600_000L
+            val recent = history.value.asSequence().filter { it.at >= since }.map { it.trackId }.toHashSet()
+            val filtered = pool.filter { it.id !in recent }
+            if (filtered.size >= 10) pool = filtered
+        }
+        if (pool.isEmpty()) return
+
+        // Слушали альбом целиком — продолжаем похожим альбомом.
+        val queueItems = (0 until c.mediaItemCount).mapNotNull { byId[c.getMediaItemAt(it).mediaId] }
+        val wasAlbum = current.albumId != 0L && queueItems.size >= 3 && queueItems.all { it.albumId == current.albumId }
+        if (settings.value.continueAlbum && wasAlbum) {
+            val next = pickNextAlbum(current, pool)
+            if (next != null) {
+                c.addMediaItems(next.map(::item))
+                _messages.tryEmit("Дальше альбом «${next.first().album.ifBlank { "без названия" }}»")
+                return
+            }
+        }
+        val picks = rankSimilar(current, pool, 10)
+        c.addMediaItems(picks.map(::item))
+    }
+
+    /** Похожий альбом: тот же исполнитель или жанр, похожий звук, давно не слушанный. */
+    private fun pickNextAlbum(current: Track, pool: List<Track>): List<Track>? {
+        val albums = pool.filter { it.albumId != 0L && it.albumId != current.albumId }.groupBy { it.albumId }
+            .filterValues { it.size >= 3 }
+        if (albums.isEmpty()) return null
+        val feats = features.value
+        val model = moodModel.value
+        val cf = feats[current.id]
+        val best = albums.values.maxByOrNull { tracks ->
+            val first = tracks.first()
+            var s = 0f
+            if (first.artist == current.artist) s += 3f
+            if (first.genre.isNotBlank() && first.genre.equals(current.genre, true)) s += 2f
+            if (first.year > 0 && current.year > 0 && kotlin.math.abs(first.year - current.year) <= 3) s += 0.8f
+            if (cf != null) {
+                val sims = tracks.mapNotNull { t -> feats[t.id]?.let { model.similarity(cf, it) } }
+                if (sims.isNotEmpty()) s += 3f * sims.average().toFloat()
+            }
+            s + kotlin.random.Random.nextFloat()
+        } ?: return null
+        return best.sortedWith(compareBy({ it.trackNumber }, { it.title }))
+    }
+
+    fun rankSimilar(current: Track, pool: List<Track>, count: Int): List<Track> {
+        val counts = playCounts.value
+        val skips = store.skips.value
+        val favs = settings.value.favorites
+        val stars = ratings.value
+        val feats = features.value
+        val model = moodModel.value
+        val near = coListened(current.id)
+        val cf = feats[current.id]
+        val scored = pool.map { t ->
+            var s = 0f
+            if (t.artist == current.artist) s += 2.5f
+            if (t.genre.isNotBlank() && t.genre.equals(current.genre, ignoreCase = true)) s += 2f
+            if (t.album.isNotBlank() && t.album == current.album) s += 0.8f
+            s += minOf(3f, (near[t.id] ?: 0) * 0.8f)
+            if (t.id.toString() in favs) s += 1.5f
+            // Оценки: 5★ — заметно чаще, 1★ — почти не попадается.
+            when (stars[t.id] ?: 0) {
+                5 -> s += 2.5f
+                4 -> s += 1.4f
+                3 -> s += 0.3f
+                2 -> s -= 1.5f
+                1 -> s -= 4f
+            }
+            s += minOf(1.5f, kotlin.math.ln(1f + (counts[t.id] ?: 0)) * 0.6f)
+            s -= minOf(3f, (skips[t.id] ?: 0) * 0.7f)
+            val tf = feats[t.id]
+            if (cf != null && tf != null) s += 3f * model.similarity(cf, tf)
+            s += kotlin.random.Random.nextFloat() * 1.5f
+            t to s
+        }.sortedByDescending { it.second }
+        // Не больше 4 треков одного исполнителя подряд — чтобы не было однообразно.
+        val perArtist = HashMap<String, Int>()
+        val result = ArrayList<Track>()
+        for ((t, _) in scored) {
+            val n = perArtist[t.artist] ?: 0
+            if (n >= 4) continue
+            perArtist[t.artist] = n + 1
+            result += t
+            if (result.size >= count) break
+        }
+        return result
+    }
+
+    /** Какие треки ты слушал в пределах 15 минут от этого. */
+    private fun coListened(trackId: Long): Map<Long, Int> {
+        val h = history.value
+        val times = h.filter { it.trackId == trackId }.map { it.at }
+        if (times.isEmpty()) return emptyMap()
+        val window = 15L * 60 * 1000
+        val out = HashMap<Long, Int>()
+        for (e in h) {
+            if (e.trackId == trackId) continue
+            if (times.any { kotlin.math.abs(it - e.at) < window }) out[e.trackId] = (out[e.trackId] ?: 0) + 1
+        }
+        return out
+    }
+
+    /** Подпись очереди: если не изменилась — список заново не пишем. */
+    private var savedQueueSig = ""
+    private val queueFile get() = java.io.File(app.filesDir, "resume_queue.txt")
+
+    private fun saveResume() {
+        val c = controller ?: return
+        if (c.mediaItemCount == 0) return
+        // Раньше весь список очереди (тысячи id) писался в настройки каждые 5 секунд —
+        // отсюда рывки при прокрутке и подвисание при закрытии. Теперь — только при изменении и в фоне.
+        val n = c.mediaItemCount
+        val sig = "$n:${c.getMediaItemAt(0).mediaId}:${c.getMediaItemAt(n / 2).mediaId}:${c.getMediaItemAt(n - 1).mediaId}"
+        if (sig != savedQueueSig) {
+            savedQueueSig = sig
+            val ids = (0 until n).joinToString(",") { c.getMediaItemAt(it).mediaId }
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching {
+                    val tmp = java.io.File(app.filesDir, "resume_queue.tmp")
+                    tmp.writeText(ids)
+                    tmp.renameTo(queueFile)
+                }
+            }
+        }
+        resume.edit()
+            .remove("ids")
+            .putInt("index", c.currentMediaItemIndex)
+            .putLong("position", c.currentPosition)
+            .putBoolean("shuffle", c.shuffleModeEnabled)
+            .putInt("repeat", c.repeatMode)
+            .apply()
+    }
+
+    /** Восстанавливаем очередь и место прослушивания после перезапуска приложения. */
+    private suspend fun restoreIfNeeded() {
+        val c = controller ?: return
+        if (restored || byId.isEmpty()) return
+        restored = true
+        if (c.mediaItemCount > 0) return
+        val raw = withContext(Dispatchers.IO) { runCatching { queueFile.readText() }.getOrNull() } ?: resume.getString("ids", null)
+        val ids = raw?.split(',')?.filter { it.isNotBlank() } ?: return
+        val tracks = ids.mapNotNull { byId[it] }
+        if (tracks.isEmpty()) return
+        val savedId = ids.getOrNull(resume.getInt("index", 0))
+        val index = tracks.indexOfFirst { it.id.toString() == savedId }.takeIf { it >= 0 } ?: 0
+        // Тысячи элементов очереди собираем в фоне — запуск не подвисает.
+        val items = withContext(Dispatchers.Default) { tracks.map(::item) }
+        c.setMediaItems(items, index, resume.getLong("position", 0L))
+        c.shuffleModeEnabled = resume.getBoolean("shuffle", false)
+        c.repeatMode = resume.getInt("repeat", Player.REPEAT_MODE_OFF)
+        c.prepare()
+    }
+
+    override fun onCleared() {
+        mediaObserver?.let { runCatching { app.contentResolver.unregisterContentObserver(it) } }
+        saveResume()
+        flushListening()
+        controller?.let { rememberLongPosition(it) }
+        kotlinx.coroutines.runBlocking { positions.flushResume() }
+        controller?.removeListener(listener)
+        controller?.release()
+        controller = null
+        super.onCleared()
+    }
+
+    private companion object {
+        const val TICK_MS = 400L
+    }
+}

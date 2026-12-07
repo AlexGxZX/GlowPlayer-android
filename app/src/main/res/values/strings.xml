@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Glow</string>
+    <string name="widget_description">Мини-плеер Glow со свечением обложки</string>
+    <string name="cover_widget_description">Обложка текущего трека и кнопка play</string>
+    <string name="playlists_widget_description">Быстрый запуск твоих плейлистов</string>
+</resources>
