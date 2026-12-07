@@ -1101,6 +1101,11 @@ fun fontFor(context: android.content.Context, choice: com.glow.player.data.FontC
         com.glow.player.data.FontChoice.CONDENSED -> androidx.compose.ui.text.font.FontFamily(
             androidx.compose.ui.text.font.Typeface(android.graphics.Typeface.create("sans-serif-condensed", android.graphics.Typeface.NORMAL))
         )
+        com.glow.player.data.FontChoice.PIXEL, com.glow.player.data.FontChoice.UNBOUNDED, com.glow.player.data.FontChoice.PACIFICO,
+        com.glow.player.data.FontChoice.CORMORANT, com.glow.player.data.FontChoice.INTER, com.glow.player.data.FontChoice.ORBITRON,
+        com.glow.player.data.FontChoice.FRAUNCES, com.glow.player.data.FontChoice.BEBAS, com.glow.player.data.FontChoice.SPACE_MONO,
+        com.glow.player.data.FontChoice.PLAYFAIR, com.glow.player.data.FontChoice.BUNGEE, com.glow.player.data.FontChoice.CAVEAT ->
+            androidx.compose.ui.text.font.FontFamily(androidx.compose.ui.text.font.Font(choice.res))
         com.glow.player.data.FontChoice.CUSTOM -> runCatching {
             val file = java.io.File(context.filesDir, "custom_font")
             // Проверяем, что файл читается как шрифт, иначе падать будет при первой отрисовке.

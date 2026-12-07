@@ -1568,5 +1568,6 @@ internal object EnStrings {
         m["окно"] = "Window"
         m["ты слушаешь"] = "You're listening"
         m["glow flow"] = "Glow Flow"
+        m["пиксельный"] = "Pixel"
     }
 }

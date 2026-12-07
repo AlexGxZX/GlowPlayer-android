@@ -167,13 +167,8 @@ internal fun ConstructorPlayer(k: PK) = with(k) {
 @Composable
 internal fun playerFont(f: TextFont): FontFamily? {
     val context = androidx.compose.ui.platform.LocalContext.current
-    return when (f) {
-        TextFont.STYLE -> null
-        TextFont.SYSTEM -> fontFor(context, FontChoice.SYSTEM)
-        TextFont.SERIF -> fontFor(context, FontChoice.SERIF)
-        TextFont.MONO -> fontFor(context, FontChoice.MONO)
-        TextFont.CONDENSED -> fontFor(context, FontChoice.CONDENSED)
-    }
+    val c = f.choice ?: return null
+    return remember(c) { fontFor(context, c) }
 }
 
 @Composable

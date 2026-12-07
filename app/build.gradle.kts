@@ -18,8 +18,8 @@ android {
         applicationId = "com.glow.player"
         minSdk = 26
         targetSdk = 35
-        versionCode = 55
-        versionName = "2.0.0"
+        versionCode = 56
+        versionName = "2.0.1"
     }
 
     // Ключ подписи выпусков: только из переменных окружения (GitHub Actions берёт их из секретов).

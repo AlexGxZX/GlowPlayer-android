@@ -1,5 +1,7 @@
 package com.glow.player.data
 
+import com.glow.player.R
+
 import android.content.Context
 import androidx.compose.runtime.Immutable
 import androidx.datastore.preferences.core.Preferences
@@ -153,11 +155,24 @@ enum class HeadsetAction(val title: String) {
     NOTHING("Ничего"),
 }
 
-enum class FontChoice(val title: String) {
+enum class FontChoice(val title: String, val res: Int = 0) {
     SYSTEM("Системный"),
     SERIF("С засечками"),
     MONO("Моноширинный"),
     CONDENSED("Узкий"),
+    // 2.0.1: шрифты стилей — можно взять в любую тему и в плеер.
+    PIXEL("Пиксельный · Dot Matrix", R.font.press_start_regular),
+    UNBOUNDED("Unbounded · Aura", R.font.unbounded_regular),
+    PACIFICO("Pacifico · Dynamic", R.font.pacifico_regular),
+    CORMORANT("Cormorant · Premium", R.font.cormorant_regular),
+    INTER("Inter · Clean Light", R.font.inter_regular),
+    ORBITRON("Orbitron · Holo", R.font.orbitron_medium),
+    FRAUNCES("Fraunces · Organic", R.font.fraunces_regular),
+    BEBAS("Bebas · Immersive", R.font.bebas_regular),
+    SPACE_MONO("Space Mono · Mono", R.font.space_mono_regular),
+    PLAYFAIR("Playfair · Gallery", R.font.playfair_regular),
+    BUNGEE("Bungee · Brutalist", R.font.bungee_regular),
+    CAVEAT("Caveat · Expressive", R.font.caveat_medium),
     CUSTOM("Свой файл"),
 }
 

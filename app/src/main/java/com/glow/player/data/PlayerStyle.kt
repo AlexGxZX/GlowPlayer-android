@@ -13,7 +13,14 @@ enum class CoverAnim(val title: String) { NONE("Нет"), BREATHE("Дыхани�
 enum class Knob(val title: String) { NONE("Нет"), DOT("Точка"), RING("Кольцо"), BAR("Черта") }
 enum class PlayShape(val title: String) { CIRCLE("Круг"), PILL("Пилюля"), RING("Кольцо"), SQUARE("Квадрат"), ORB("Стеклянный шар"), BLOB("Капля"), PLAIN("Только значок") }
 enum class Arrange(val title: String) { SPREAD("По ширине"), CENTER("Кучно"), COMPACT("Без боковых") }
-enum class TextFont(val title: String) { STYLE("Как в стиле"), SYSTEM("Системный"), SERIF("С засечками"), MONO("Моноширинный"), CONDENSED("Узкий") }
+/** Шрифт названия в плеере: «как в стиле» или любой шрифт интерфейса (имена совпадают с [FontChoice]). */
+enum class TextFont {
+    STYLE, SYSTEM, SERIF, MONO, CONDENSED,
+    PIXEL, UNBOUNDED, PACIFICO, CORMORANT, INTER, ORBITRON, FRAUNCES, BEBAS, SPACE_MONO, PLAYFAIR, BUNGEE, CAVEAT;
+
+    val choice: FontChoice? get() = if (this == STYLE) null else runCatching { FontChoice.valueOf(name) }.getOrNull()
+    val title: String get() = choice?.title ?: "Как в стиле"
+}
 enum class TextWeight(val title: String) { REGULAR("Обычный"), BOLD("Жирный"), BLACK("Очень жирный") }
 enum class PlayerCard(val title: String) { NONE("Нет"), GLASS("Стекло"), SOLID("Карточка"), OUTLINE("Контур") }
 

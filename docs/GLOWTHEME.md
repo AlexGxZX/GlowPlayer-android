@@ -31,7 +31,7 @@
 
 Значения перечислений:
 - `base`: имена стилей Android (`AURA`, `LIGHT`, `SWISS`, `GLASS`, `ORGANIC`, `MATERIAL_YOU`…). ПК сопоставляет их со своими стилями, неизвестные — свой стиль по умолчанию.
-- `font`: `SYSTEM`, `SERIF`, `MONO`, `CONDENSED`.
+- `font`: `SYSTEM`, `SERIF`, `MONO`, `CONDENSED`; с Android 2.0.1 ещё шрифты стилей: `PIXEL`, `UNBOUNDED`, `PACIFICO`, `CORMORANT`, `INTER`, `ORBITRON`, `FRAUNCES`, `BEBAS`, `SPACE_MONO`, `PLAYFAIR`, `BUNGEE`, `CAVEAT` (пиксельный — Press Start 2P из Dot Matrix). Незнакомый шрифт — «не менять».
 - `density`: `COMPACT`, `NORMAL`, `LARGE`. `rows`: `COVER`, `NUMBER`, `PLAIN`, `TILE`.
 - `transitions`: `SMOOTH`, `FAST`, `OFF`. `album`: `OFF`, `FADE`, `SLIDE`, `DEPTH`.
 
@@ -80,7 +80,7 @@
 - `cover.motion`: `NONE`, `BREATHE`, `BEAT`, `TILT` (наклон телефона), `ROTATE` (только `CIRCLE`/`VINYL`).
 - `progress.width` 50..100 (% ширины), `progress.thick` 2..14 (dp), `progress.knob`: `NONE`, `DOT`, `RING`, `BAR`.
 - `buttons.play`: `CIRCLE`, `PILL`, `RING`, `SQUARE`, `ORB` (стеклянный шар), `BLOB`, `PLAIN` (только значок). `buttons.playSize` 48..110 (dp). `buttons.scale` 0.7..1.5 — размер остальных кнопок. `buttons.arrange`: `SPREAD` (по всей ширине), `CENTER` (кучно по центру), `COMPACT` (без боковых, в одну линию).
-- `text.font`: `STYLE` (как в стиле), `SYSTEM`, `SERIF`, `MONO`, `CONDENSED`. `text.size` 16..40 (sp, название; исполнитель — 2/3 от него). `text.weight`: `REGULAR`, `BOLD`, `BLACK`.
+- `text.font`: `STYLE` (как в стиле), `SYSTEM`, `SERIF`, `MONO`, `CONDENSED` и шрифты стилей (с 2.0.1): `PIXEL`, `UNBOUNDED`, `PACIFICO`, `CORMORANT`, `INTER`, `ORBITRON`, `FRAUNCES`, `BEBAS`, `SPACE_MONO`, `PLAYFAIR`, `BUNGEE`, `CAVEAT`. `text.size` 16..40 (sp, название; исполнитель — 2/3 от него). `text.weight`: `REGULAR`, `BOLD`, `BLACK`.
 - `card`: окно вокруг всех блоков, кроме обложки — `NONE`, `GLASS`, `SOLID`, `OUTLINE`.
 - `particles`: частицы вокруг обложки.
 - `pc`: объект только для ПК (абсолютные координаты, размеры окна и т. п.). Телефон его не читает, но сохраняет и отдаёт обратно без изменений.
