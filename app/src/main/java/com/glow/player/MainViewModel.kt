@@ -159,6 +159,9 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     /** «Радио по треку»: бесконечная очередь похожих, даже если «Продолжать похожими» выключено. */
     private var radio = false
+
+    /** 2.0.2: очередь из плейлиста — играют только его треки, «Продолжать похожими» её не дополняет. */
+    private var closedQueue = false
     val listening: StateFlow<Map<String, Long>> = store.listening
 
     /** Сколько раз играл каждый трек. */
@@ -651,7 +654,14 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     private fun item(track: Track): MediaItem =
         track.toMediaItem(if (track.id in _customCovers.value) CustomCovers.uriOrNull(app, track.id) else null)
 
-    fun play(list: List<Track>, startIndex: Int) {
+    fun play(list: List<Track>, startIndex: Int) = playQueue(list, startIndex, closed = false)
+
+    /** Плейлист: в очереди только его треки. */
+    fun playPlaylistTracks(list: List<Track>, startIndex: Int) = playQueue(list, startIndex, closed = true)
+
+    fun shufflePlaylistTracks(list: List<Track>) = shuffleQueue(list, closed = true)
+
+    private fun playQueue(list: List<Track>, startIndex: Int, closed: Boolean) {
         val c = controller ?: return
         if (list.isEmpty()) return
         if (c.mediaItemCount > 0) {
@@ -664,21 +674,24 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         }
         pinned.clear()
         radio = false
+        closedQueue = closed
         c.setMediaItems(list.map(::item), startIndex.coerceIn(0, list.lastIndex), 0L)
         c.prepare()
         c.play()
     }
 
-    fun shuffleAll(list: List<Track>) {
+    fun shuffleAll(list: List<Track>) = shuffleQueue(list, closed = false)
+
+    private fun shuffleQueue(list: List<Track>, closed: Boolean) {
         val c = controller ?: return
         if (list.isEmpty()) return
         if (settings.value.smartShuffle) {
             // Свой порядок: чередуем исполнителей, недавно звучавшее — в конец.
             c.shuffleModeEnabled = false
-            play(smartOrder(list), 0)
+            playQueue(smartOrder(list), 0, closed)
         } else {
             c.shuffleModeEnabled = true
-            play(list, list.indices.random())
+            playQueue(list, list.indices.random(), closed)
         }
     }
 
@@ -2241,7 +2254,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     fun playPlaylist(id: String) {
         val p = store.playlists.value.firstOrNull { it.id == id } ?: return
         val list = tracksByIds(p.trackIds)
-        if (list.isNotEmpty()) play(list, 0)
+        if (list.isNotEmpty()) playPlaylistTracks(list, 0)
     }
 
     // ---------- Скорость и тон ----------
@@ -2570,6 +2583,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private fun maybeExtendQueue() {
         val c = controller ?: return
+        if (closedQueue && !radio) return
         if (!(settings.value.autoContinue || radio) || c.repeatMode != Player.REPEAT_MODE_OFF) return
         if (c.hasNextMediaItem()) return
         val current = c.currentMediaItem?.let { byId[it.mediaId] } ?: return
@@ -2708,6 +2722,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
             .putInt("index", c.currentMediaItemIndex)
             .putLong("position", c.currentPosition)
             .putBoolean("shuffle", c.shuffleModeEnabled)
+            .putBoolean("closed", closedQueue)
             .putInt("repeat", c.repeatMode)
             .apply()
     }
@@ -2728,6 +2743,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         val items = withContext(Dispatchers.Default) { tracks.map(::item) }
         c.setMediaItems(items, index, resume.getLong("position", 0L))
         c.shuffleModeEnabled = resume.getBoolean("shuffle", false)
+        closedQueue = resume.getBoolean("closed", false)
         c.repeatMode = resume.getInt("repeat", Player.REPEAT_MODE_OFF)
         c.prepare()
     }

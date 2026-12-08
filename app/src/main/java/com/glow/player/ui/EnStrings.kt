@@ -14,6 +14,7 @@ internal object EnStrings {
         part4(this)
         part5(this)
         part20(this)
+        part21(this)
     }
     private fun part0(m: HashMap<String, String>) {
         m["\nсейчас: #"] = "\nNow: #"
@@ -1569,5 +1570,19 @@ internal object EnStrings {
         m["ты слушаешь"] = "You're listening"
         m["glow flow"] = "Glow Flow"
         m["пиксельный"] = "Pixel"
+    }
+    private fun part21(m: HashMap<String, String>) {
+        m["громкость по ebu r#"] = "EBU R# loudness"
+        m["треки без тегов звучат одинаково громко (−# lufs). трек меряется в фоне один раз"] = "Tracks without tags play equally loud (−# LUFS). Each track is measured once in the background"
+        m["оба канала в каждое ухо — удобно с одним наушником"] = "Both channels in each ear — handy with one earbud"
+        m["ночной режим"] = "Night mode"
+        m["тихое громче, громкое тише — можно слушать, не будя соседей"] = "Quiet parts louder, loud parts softer — listen without waking the neighbours"
+        m["пропускать тишину"] = "Skip silence"
+        m["сокращает тишину в начале, в конце и длинные паузы"] = "Shortens silence at the start, at the end and long pauses"
+        m["кроссфид для наушников"] = "Headphone crossfeed"
+        m["звук выходит из головы и звучит как из колонок"] = "Sound moves out of your head, like from speakers"
+        m["мягкий"] = "Soft"
+        m["средний"] = "Medium"
+        m["сильный"] = "Strong"
     }
 }

@@ -36,6 +36,13 @@ object AudioFx {
     @Volatile var hasReplayGain = false
     @Volatile var analysisEnabled = true
 
+    // 2.1: эффекты (как в Rust-ядре ПК): моно, кроссфид, ночной режим.
+    @Volatile var mono = false
+    @Volatile var crossfeed = 0
+    @Volatile var night = false
+    /** Громкость трека по EBU R128 известна — [autoGainDb] посчитан по ней (цель −18 LUFS). */
+    @Volatile var r128Known = false
+
     // Не про звук, но тоже нужно сервису без интерфейса.
     @Volatile var headsetDouble = HeadsetAction.NEXT
     @Volatile var headsetTriple = HeadsetAction.PREVIOUS
@@ -59,6 +66,9 @@ object AudioFx {
         balance = s.balance
         replayGainEnabled = s.replayGain
         autoLoudness = s.autoLoudness
+        mono = s.monoAudio
+        crossfeed = s.crossfeed
+        night = s.nightMode
         analysisEnabled = true
         headsetDouble = s.headsetDouble
         headsetTriple = s.headsetTriple

@@ -18,7 +18,8 @@ import kotlin.math.tanh
 
 /**
  * Весь звук проходит через этот обработчик:
- * эквалайзер (10 пиковых фильтров) → усиление/ReplayGain → баланс → мягкий лимитер.
+ * усиление/ReplayGain/R128 → эквалайзер (double, 2.1) → кроссфид → моно → баланс →
+ * ночной режим + лимитер → мягкий лимитер → 16 бит с TPDF-дизером.
  * Заодно меряет бас и громкость и ловит удары для партиклов.
  */
 @UnstableApi
@@ -51,6 +52,18 @@ class GlowAudioProcessor(private val analysis: Boolean = true) : BaseAudioProces
     private val bandPeak = FloatArray(BeatBus.BANDS) { 0.05f }
     private var bandEdges = IntArray(BeatBus.BANDS + 1)
 
+    // ---- 2.1: эффекты ----
+    private var frame = DoubleArray(2)
+    private val crossfeed = Crossfeed()
+    private val nightComp = NightCompressor()
+    private val limiter = PeakLimiter()
+    private val dither = Dither()
+    private var nightWas = false
+    /** Усиление меняется плавно (≈0,15 с) — без щелчков, когда R128 посчитался посреди трека. */
+    private var curGain = 1f
+    private var gainStep = 0.001f
+    private var gainPrimed = false
+
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
             throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
@@ -59,6 +72,11 @@ class GlowAudioProcessor(private val analysis: Boolean = true) : BaseAudioProces
         sampleRate = inputAudioFormat.sampleRate
         lowpassAlpha = (1.0 - exp(-2.0 * PI * 150.0 / sampleRate)).toFloat()
         seenVersion = -1
+        frame = DoubleArray(maxOf(2, channels))
+        nightComp.setRate(sampleRate)
+        limiter.setRate(sampleRate)
+        gainStep = (1.0 - exp(-1.0 / (0.15 * sampleRate))).toFloat()
+        gainPrimed = false
         // Границы полос в бинах FFT: логарифмически от 40 Гц до 16 кГц.
         val binHz = sampleRate.toDouble() / chunk
         bandEdges = IntArray(BeatBus.BANDS + 1) { b ->
@@ -112,10 +130,26 @@ class GlowAudioProcessor(private val analysis: Boolean = true) : BaseAudioProces
         if (seenVersion != AudioFx.version || filters.size != channels) rebuildFilters()
         val eqOn = AudioFx.eqEnabled
         val gainDb = AudioFx.preampDb + (if (AudioFx.replayGainEnabled) AudioFx.replayGainDb else 0f) + AudioFx.autoGainDb
-        val gain = 10f.pow(gainDb / 20f)
+        val target = 10f.pow(gainDb / 20f)
+        if (!gainPrimed) {
+            curGain = target
+            gainPrimed = true
+        }
         val bal = AudioFx.balance
-        val gainL = gain * min(1f, 1f - bal)
-        val gainR = gain * min(1f, 1f + bal)
+        val gainL = min(1f, 1f - bal)
+        val gainR = min(1f, 1f + bal)
+        val stereo = channels == 2
+        val monoOn = AudioFx.mono && channels >= 2
+        crossfeed.set(if (stereo && !monoOn) AudioFx.crossfeed else 0, sampleRate)
+        val night = AudioFx.night
+        if (night && !nightWas) {
+            nightComp.reset()
+            limiter.reset()
+        }
+        nightWas = night
+        // Звук не трогали — дизер не нужен, отдаём те же сэмплы.
+        val touched = eqOn || monoOn || crossfeed.on || night || (stereo && bal != 0f) ||
+            abs(target - 1f) > 1e-4f || abs(curGain - 1f) > 1e-4f
         val analyze = analysis && AudioFx.analysisEnabled
         val frames = size / (2 * channels)
 
@@ -124,22 +158,40 @@ class GlowAudioProcessor(private val analysis: Boolean = true) : BaseAudioProces
             framesSinceAnchor = 0
         }
 
+        val fr = frame
         for (f in 0 until frames) {
-            var mono = 0f
+            curGain += (target - curGain) * gainStep
+            val g = curGain.toDouble()
             for (ch in 0 until channels) {
-                var x = inputBuffer.getShort() / 32768f
+                var x = inputBuffer.getShort() / 32768.0 * g
                 if (eqOn) {
                     val bank = filters[ch]
                     for (b in bank.indices) x = bank[b].process(x)
                 }
-                x *= when {
-                    channels != 2 -> gain
-                    ch == 0 -> gainL
-                    else -> gainR
-                }
-                x = softClip(x)
-                out.putShort((x * 32767f).toInt().coerceIn(-32768, 32767).toShort())
-                mono += x
+                fr[ch] = x
+            }
+            if (crossfeed.on) crossfeed.run(fr)
+            if (monoOn) {
+                var m = 0.0
+                for (ch in 0 until channels) m += fr[ch]
+                m /= channels
+                for (ch in 0 until channels) fr[ch] = m
+            }
+            if (stereo && bal != 0f) {
+                fr[0] *= gainL.toDouble()
+                fr[1] *= gainR.toDouble()
+            }
+            if (night) {
+                val ng = nightComp.run(peakOf(fr, channels)).toDouble()
+                for (ch in 0 until channels) fr[ch] *= ng
+                val lg = limiter.run(peakOf(fr, channels)).toDouble()
+                if (lg < 1.0) for (ch in 0 until channels) fr[ch] *= lg
+            }
+            var mono = 0f
+            for (ch in 0 until channels) {
+                val y = softClip(fr[ch].toFloat())
+                out.putShort(if (touched) dither.toShort(y) else (y * 32767f).toInt().coerceIn(-32768, 32767).toShort())
+                mono += y
             }
             if (analyze) {
                 mono /= channels
@@ -266,6 +318,10 @@ class GlowAudioProcessor(private val analysis: Boolean = true) : BaseAudioProces
 
     override fun onFlush() {
         filters.forEach { bank -> bank.forEach { it.reset() } }
+        crossfeed.reset()
+        nightComp.reset()
+        limiter.reset()
+        gainPrimed = false
         lowpass = 0f
         anchorNanos = 0L
     }
@@ -277,17 +333,17 @@ class GlowAudioProcessor(private val analysis: Boolean = true) : BaseAudioProces
         anchorNanos = 0L
     }
 
-    /** Пиковый фильтр по формулам RBJ Audio EQ Cookbook. */
+    /** Пиковый фильтр по формулам RBJ Audio EQ Cookbook. 2.1: считается в double — точнее на низах и высокой частоте. */
     private class Biquad {
-        private var b0 = 1f
-        private var b1 = 0f
-        private var b2 = 0f
-        private var a1 = 0f
-        private var a2 = 0f
-        private var x1 = 0f
-        private var x2 = 0f
-        private var y1 = 0f
-        private var y2 = 0f
+        private var b0 = 1.0
+        private var b1 = 0.0
+        private var b2 = 0.0
+        private var a1 = 0.0
+        private var a2 = 0.0
+        private var x1 = 0.0
+        private var x2 = 0.0
+        private var y1 = 0.0
+        private var y2 = 0.0
         private var bypass = true
 
         fun setPeaking(freq: Float, gainDb: Float, q: Float, rate: Int) {
@@ -301,11 +357,11 @@ class GlowAudioProcessor(private val analysis: Boolean = true) : BaseAudioProces
             val alpha = sin(w0) / (2.0 * q)
             val cw = cos(w0)
             val a0 = 1.0 + alpha / a
-            b0 = ((1.0 + alpha * a) / a0).toFloat()
-            b1 = ((-2.0 * cw) / a0).toFloat()
-            b2 = ((1.0 - alpha * a) / a0).toFloat()
-            a1 = ((-2.0 * cw) / a0).toFloat()
-            a2 = ((1.0 - alpha / a) / a0).toFloat()
+            b0 = (1.0 + alpha * a) / a0
+            b1 = (-2.0 * cw) / a0
+            b2 = (1.0 - alpha * a) / a0
+            a1 = (-2.0 * cw) / a0
+            a2 = (1.0 - alpha / a) / a0
         }
 
         /** Полка (low/high shelf) по RBJ Audio EQ Cookbook. */
@@ -319,26 +375,26 @@ class GlowAudioProcessor(private val analysis: Boolean = true) : BaseAudioProces
             val w0 = 2.0 * PI * freq / rate
             val cw = cos(w0)
             val alpha = sin(w0) / (2.0 * q.coerceAtLeast(0.1f))
-            val sq = 2.0 * kotlin.math.sqrt(a) * alpha
+            val sq = 2.0 * sqrt(a) * alpha
             val a0: Double
             if (low) {
                 a0 = (a + 1) + (a - 1) * cw + sq
-                b0 = (a * ((a + 1) - (a - 1) * cw + sq) / a0).toFloat()
-                b1 = (2 * a * ((a - 1) - (a + 1) * cw) / a0).toFloat()
-                b2 = (a * ((a + 1) - (a - 1) * cw - sq) / a0).toFloat()
-                a1 = (-2 * ((a - 1) + (a + 1) * cw) / a0).toFloat()
-                a2 = (((a + 1) + (a - 1) * cw - sq) / a0).toFloat()
+                b0 = a * ((a + 1) - (a - 1) * cw + sq) / a0
+                b1 = 2 * a * ((a - 1) - (a + 1) * cw) / a0
+                b2 = a * ((a + 1) - (a - 1) * cw - sq) / a0
+                a1 = -2 * ((a - 1) + (a + 1) * cw) / a0
+                a2 = ((a + 1) + (a - 1) * cw - sq) / a0
             } else {
                 a0 = (a + 1) - (a - 1) * cw + sq
-                b0 = (a * ((a + 1) + (a - 1) * cw + sq) / a0).toFloat()
-                b1 = (-2 * a * ((a - 1) + (a + 1) * cw) / a0).toFloat()
-                b2 = (a * ((a + 1) + (a - 1) * cw - sq) / a0).toFloat()
-                a1 = (2 * ((a - 1) - (a + 1) * cw) / a0).toFloat()
-                a2 = (((a + 1) - (a - 1) * cw - sq) / a0).toFloat()
+                b0 = a * ((a + 1) + (a - 1) * cw + sq) / a0
+                b1 = -2 * a * ((a - 1) + (a + 1) * cw) / a0
+                b2 = a * ((a + 1) + (a - 1) * cw - sq) / a0
+                a1 = 2 * ((a - 1) - (a + 1) * cw) / a0
+                a2 = ((a + 1) - (a - 1) * cw - sq) / a0
             }
         }
 
-        fun process(x: Float): Float {
+        fun process(x: Double): Double {
             if (bypass) return x
             val y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
             x2 = x1
@@ -349,7 +405,7 @@ class GlowAudioProcessor(private val analysis: Boolean = true) : BaseAudioProces
         }
 
         fun reset() {
-            x1 = 0f; x2 = 0f; y1 = 0f; y2 = 0f
+            x1 = 0.0; x2 = 0.0; y1 = 0.0; y2 = 0.0
         }
     }
 }

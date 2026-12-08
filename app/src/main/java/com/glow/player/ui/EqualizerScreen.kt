@@ -268,6 +268,45 @@ fun EqualizerScreen(
                 }
             }
 
+            // 2.1: эффекты в аудиопотоке (как в Rust-ядре ПК).
+            Spacer(Modifier.height(16.dp))
+            Text("Эффекты", color = t.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
+            Column(card()) {
+                FxRow("Громкость по EBU R128", "Треки без тегов звучат одинаково громко (−18 LUFS). Трек меряется в фоне один раз", settings.autoLoudness) { on ->
+                    onChange { it.copy(autoLoudness = on) }
+                }
+                FxRow("Моно", "Оба канала в каждое ухо — удобно с одним наушником", settings.monoAudio) { on ->
+                    onChange { it.copy(monoAudio = on) }
+                }
+                FxRow("Ночной режим", "Тихое громче, громкое тише — можно слушать, не будя соседей", settings.nightMode) { on ->
+                    onChange { it.copy(nightMode = on) }
+                }
+                FxRow("Пропускать тишину", "Сокращает тишину в начале, в конце и длинные паузы", settings.trimSilence) { on ->
+                    onChange { it.copy(trimSilence = on) }
+                }
+                Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 14.dp)) {
+                    Text("Кроссфид для наушников", color = t.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Text("Звук выходит из головы и звучит как из колонок", color = t.muted, fontSize = 12.sp)
+                    Spacer(Modifier.height(10.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("Выкл", "Мягкий", "Средний", "Сильный").forEachIndexed { i, label ->
+                            val on = settings.crossfeed == i
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (on) ui.accent.copy(alpha = 0.22f) else t.text.copy(alpha = 0.06f))
+                                    .clickable(role = Role.Button) { onChange { it.copy(crossfeed = i) } }
+                                    .padding(vertical = 9.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(label, color = if (on) ui.accentText else t.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            }
+
             Spacer(Modifier.height(16.dp))
             Text(
                 "Сбросить всё",
@@ -387,5 +426,17 @@ private fun EqCurve(bands: List<Float>, modifier: Modifier) {
         drawPath(fill, Brush.verticalGradient(listOf(ui.accent.copy(alpha = 0.35f), Color.Transparent)))
         drawPath(path, ui.accent, style = Stroke(2.5f.dp.toPx()))
         drawLine(ui.t.line, Offset(0f, mid), Offset(size.width, mid), 1.dp.toPx())
+    }
+}
+
+@Composable
+private fun FxRow(title: String, subtitle: String, checked: Boolean, onToggle: (Boolean) -> Unit) {
+    val t = LocalUi.current.t
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = t.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Text(subtitle, color = t.muted, fontSize = 12.sp)
+        }
+        GlowSwitch(checked, onToggle)
     }
 }

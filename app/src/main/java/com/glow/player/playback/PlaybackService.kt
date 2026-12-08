@@ -146,12 +146,18 @@ class PlaybackService : MediaLibraryService() {
                 latest = it
                 AudioFx.apply(it)
                 applyBitPerfect()
+                // 2.1: пропуск тишины — силами Media3 (сокращает паузы, тишину в начале и в конце).
+                player.skipSilenceEnabled = it.trimSilence && !AudioFx.bitPerfect
                 applyAutoGain(player)
                 updateButtons(player)
             }
         }
         // Если анализ громкости закончился во время трека — подхватываем.
         scope.launch { FeatureStore.ensureLoaded(this@PlaybackService) }
+        scope.launch {
+            com.glow.player.data.R128Store.ensureLoaded(this@PlaybackService)
+            applyAutoGain(player)
+        }
         scope.launch { FeatureStore.features.collect { applyAutoGain(player) } }
     }
 
@@ -404,15 +410,54 @@ class PlaybackService : MediaLibraryService() {
         updateRoute()
     }
 
-    /** Нормализация без тегов: подтягиваем громкость трека к средней по медиатеке. */
+    /**
+     * Нормализация без тегов. 2.1: по EBU R128 (цель −18 LUFS, трек меряется в фоне один раз);
+     * пока замера нет — подтягиваем громкость к средней по медиатеке.
+     */
     private fun applyAutoGain(player: Player) {
         val id = player.currentMediaItem?.mediaId?.toLongOrNull()
+        if (!AudioFx.autoLoudness || id == null || AudioFx.hasReplayGain) {
+            AudioFx.autoGainDb = 0f
+            AudioFx.r128Known = false
+            return
+        }
+        val r128 = com.glow.player.data.R128Store.gainDb(id)
+        if (r128 != null) {
+            AudioFx.autoGainDb = r128
+            AudioFx.r128Known = true
+            measureR128(player)
+            return
+        }
+        AudioFx.r128Known = false
         val feats = FeatureStore.features.value
-        val f = id?.let { feats[it] }
-        AudioFx.autoGainDb = if (!AudioFx.autoLoudness || f == null || AudioFx.hasReplayGain || f.energy <= 1e-4f) 0f else {
+        val f = feats[id]
+        AudioFx.autoGainDb = if (f == null || f.energy <= 1e-4f) 0f else {
             val energies = feats.values.map { it.energy }.filter { it > 1e-4f }.sorted()
             val median = energies.getOrNull(energies.size / 2) ?: f.energy
             (20f * kotlin.math.log10(median / f.energy)).coerceIn(-8f, 6f)
+        }
+        measureR128(player)
+    }
+
+    private var r128Job: kotlinx.coroutines.Job? = null
+
+    /** Меряем текущий и следующий трек (по одному, в фоне); готово — применяем к текущему. */
+    private fun measureR128(player: Player) {
+        if (r128Job?.isActive == true) return
+        val store = com.glow.player.data.R128Store
+        val todo = listOfNotNull(
+            player.currentMediaItem,
+            player.nextMediaItemIndex.takeIf { it != C.INDEX_UNSET }?.let { player.getMediaItemAt(it) },
+        ).mapNotNull { item ->
+            val id = item.mediaId.toLongOrNull() ?: return@mapNotNull null
+            val uri = item.localConfiguration?.uri ?: return@mapNotNull null
+            (id to uri).takeIf { store.needs(id) }
+        }
+        if (todo.isEmpty()) return
+        r128Job = scope.launch {
+            for ((id, uri) in todo) store.ensure(this@PlaybackService, id, uri)
+            val cur = player.currentMediaItem?.mediaId?.toLongOrNull()
+            if (cur != null && store.gainDb(cur) != null && !AudioFx.r128Known) applyAutoGain(player)
         }
     }
 

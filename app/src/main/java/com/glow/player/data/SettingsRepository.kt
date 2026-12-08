@@ -301,6 +301,12 @@ data class AppSettings(
     val deviceEq: Boolean = false,
     val deviceProfiles: Map<String, String> = emptyMap(),
     val autoLoudness: Boolean = true,
+    // 2.1: эффекты в аудиопотоке
+    val monoAudio: Boolean = false,
+    /** Кроссфид для наушников: 0 — выкл, 1 — мягкий, 2 — средний, 3 — сильный. */
+    val crossfeed: Int = 0,
+    val nightMode: Boolean = false,
+    val trimSilence: Boolean = false,
     val speed: Float = 1f,
     val pitch: Float = 1f,
     val resumeLong: Boolean = true,
@@ -395,6 +401,10 @@ class SettingsRepository(private val context: Context) {
         val deviceEq = booleanPreferencesKey("device_eq")
         val deviceProfiles = stringSetPreferencesKey("device_profiles")
         val autoLoudness = booleanPreferencesKey("auto_loudness")
+        val monoAudio = booleanPreferencesKey("mono_audio")
+        val crossfeed = intPreferencesKey("crossfeed")
+        val nightMode = booleanPreferencesKey("night_mode")
+        val trimSilence = booleanPreferencesKey("trim_silence")
         val speed = floatPreferencesKey("speed")
         val pitch = floatPreferencesKey("pitch")
         val resumeLong = booleanPreferencesKey("resume_long")
@@ -501,6 +511,10 @@ class SettingsRepository(private val context: Context) {
             deviceEq = this[Keys.deviceEq] ?: false,
             deviceProfiles = (this[Keys.deviceProfiles] ?: emptySet()).mapNotNull { e -> e.split('\u0001', limit = 2).takeIf { it.size == 2 }?.let { it[0] to it[1] } }.toMap(),
             autoLoudness = this[Keys.autoLoudness] ?: true,
+            monoAudio = this[Keys.monoAudio] ?: false,
+            crossfeed = (this[Keys.crossfeed] ?: 0).coerceIn(0, 3),
+            nightMode = this[Keys.nightMode] ?: false,
+            trimSilence = this[Keys.trimSilence] ?: false,
             speed = this[Keys.speed] ?: 1f,
             pitch = this[Keys.pitch] ?: 1f,
             resumeLong = this[Keys.resumeLong] ?: true,
@@ -593,6 +607,10 @@ class SettingsRepository(private val context: Context) {
             p[Keys.deviceEq] = n.deviceEq
             p[Keys.deviceProfiles] = n.deviceProfiles.map { (k, v) -> k + '\u0001' + v }.toSet()
             p[Keys.autoLoudness] = n.autoLoudness
+            p[Keys.monoAudio] = n.monoAudio
+            p[Keys.crossfeed] = n.crossfeed
+            p[Keys.nightMode] = n.nightMode
+            p[Keys.trimSilence] = n.trimSilence
             p[Keys.speed] = n.speed
             p[Keys.pitch] = n.pitch
             p[Keys.resumeLong] = n.resumeLong
