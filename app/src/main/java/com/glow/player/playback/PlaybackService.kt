@@ -78,6 +78,8 @@ class PlaybackService : MediaLibraryService() {
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
 
+        // 2.1.2: добавленное при перемешивании встаёт в конец (или сразу за текущим), а не в случайное место.
+        player.setShuffleOrder(GlowShuffleOrder())
         mainPlayer = player
         // Частота нового трека могла смениться — перенастраиваем ЦАП.
         player.addListener(object : Player.Listener {
