@@ -77,6 +77,7 @@ fun QueueScreen(vm: MainViewModel, player: PlayerUi, autoContinue: Boolean, onBa
     val entries by rememberUpdatedState(player.upNext)
     val removed by vm.removed.collectAsStateWithLifecycle()
     val hasPrevious by vm.hasPreviousQueue.collectAsStateWithLifecycle()
+    val playlistQueue by vm.playlistQueue.collectAsStateWithLifecycle()
     val recent = remember(player.current?.id) { vm.recentlyPlayed(20).filter { it.id != player.current?.id } }
 
     fun cardModifier(shape: androidx.compose.ui.graphics.Shape): Modifier = when {
@@ -332,11 +333,33 @@ fun QueueScreen(vm: MainViewModel, player: PlayerUi, autoContinue: Boolean, onBa
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Column(Modifier.weight(1f)) {
-                    Text("Продолжать похожими", color = t.text, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    Text("Когда очередь кончится — из треков на устройстве", color = t.muted, fontSize = 12.sp)
+                if (playlistQueue) {
+                    // 2.1: очередь плейлиста — только его треки, похожие не добавляются.
+                    Column(Modifier.weight(1f)) {
+                        Text("Играет плейлист", color = t.text, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        Text("Только его треки. В конце — остановка", color = t.muted, fontSize = 12.sp)
+                    }
+                    Text(
+                        if (swiss) "ВЕСЬ ПЛЕЙЛИСТ" else "Весь плейлист",
+                        color = ui.accentText,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clickable(role = Role.Button, onClick = vm::restoreWholePlaylist).padding(10.dp),
+                    )
+                } else {
+                    Column(Modifier.weight(1f)) {
+                        Text("Продолжать похожими", color = t.text, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        Text("Когда очередь кончится — из треков на устройстве", color = t.muted, fontSize = 12.sp)
+                    }
+                    Text(
+                        if (swiss) "ЕЩЁ" else "Добавить ещё",
+                        color = ui.accentText,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clickable(role = Role.Button, onClick = vm::addMoreSimilar).padding(10.dp),
+                    )
+                    GlowSwitch(autoContinue, { on -> vm.updateSettings { it.copy(autoContinue = on) } })
                 }
-                GlowSwitch(autoContinue, { on -> vm.updateSettings { it.copy(autoContinue = on) } })
             }
         }
     }

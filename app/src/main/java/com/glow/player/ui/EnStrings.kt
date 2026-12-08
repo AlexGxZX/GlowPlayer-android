@@ -1572,6 +1572,13 @@ internal object EnStrings {
         m["пиксельный"] = "Pixel"
     }
     private fun part21(m: HashMap<String, String>) {
+        m["играет плейлист"] = "Playing a playlist"
+        m["только его треки. в конце — остановка"] = "Only its tracks. Stops at the end"
+        m["весь плейлист"] = "Whole playlist"
+        m["добавить ещё"] = "Add more"
+        m["добавлено похожих: #"] = "Similar tracks added: #"
+        m["похожих треков больше нет"] = "No more similar tracks"
+        m["в очереди весь плейлист: #"] = "Whole playlist in queue: #"
         m["громкость по ebu r#"] = "EBU R# loudness"
         m["треки без тегов звучат одинаково громко (−# lufs). трек меряется в фоне один раз"] = "Tracks without tags play equally loud (−# LUFS). Each track is measured once in the background"
         m["оба канала в каждое ухо — удобно с одним наушником"] = "Both channels in each ear — handy with one earbud"

@@ -162,6 +162,10 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     /** 2.0.2: очередь из плейлиста — играют только его треки, «Продолжать похожими» её не дополняет. */
     private var closedQueue = false
+    /** 2.1: треки плейлиста, который сейчас играет, — для кнопки «Весь плейлист». */
+    private var closedSource: List<Track>? = null
+    private val _playlistQueue = MutableStateFlow(false)
+    val playlistQueue: StateFlow<Boolean> = _playlistQueue
     val listening: StateFlow<Map<String, Long>> = store.listening
 
     /** Сколько раз играл каждый трек. */
@@ -373,7 +377,16 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
-            sync()
+            // Список «Далее» пересобираем, только когда очередь или порядок реально поменялись.
+            sync(
+                events.containsAny(
+                    Player.EVENT_TIMELINE_CHANGED,
+                    Player.EVENT_MEDIA_ITEM_TRANSITION,
+                    Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED,
+                    Player.EVENT_POSITION_DISCONTINUITY,
+                    Player.EVENT_REPEAT_MODE_CHANGED,
+                ),
+            )
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -675,6 +688,8 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         pinned.clear()
         radio = false
         closedQueue = closed
+        closedSource = if (closed) list else null
+        _playlistQueue.value = closed
         c.setMediaItems(list.map(::item), startIndex.coerceIn(0, list.lastIndex), 0L)
         c.prepare()
         c.play()
@@ -2538,18 +2553,20 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private fun trackOf(item: MediaItem): Track = byId[item.mediaId] ?: item.toFallbackTrack()
 
-    private fun sync() {
+    private fun sync(rebuildQueue: Boolean = true) {
         val c = controller ?: return
         val timeline = c.currentTimeline
         val idx = c.currentMediaItemIndex
-        val upNext = ArrayList<QueueEntry>()
+        // 2.1: раньше список обрезался на 300 треках — добавленное в конец длинной очереди было не видно.
+        val upNext = if (!rebuildQueue) _player.value.upNext else ArrayList<QueueEntry>().also { list ->
         if (!timeline.isEmpty && idx in 0 until timeline.windowCount) {
             var i = timeline.getNextWindowIndex(idx, Player.REPEAT_MODE_OFF, c.shuffleModeEnabled)
-            while (i != C.INDEX_UNSET && upNext.size < 300) {
+            while (i != C.INDEX_UNSET && list.size < 20_000) {
                 val mi = c.getMediaItemAt(i)
-                upNext += QueueEntry(i, trackOf(mi), mi.mediaId in pinned)
+                list += QueueEntry(i, trackOf(mi), mi.mediaId in pinned)
                 i = timeline.getNextWindowIndex(i, Player.REPEAT_MODE_OFF, c.shuffleModeEnabled)
             }
+        }
         }
         val next = _player.value.copy(
             current = c.currentMediaItem?.let(::trackOf),
@@ -2581,12 +2598,46 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         _messages.tryEmit("Радио: ${seed.title}")
     }
 
-    private fun maybeExtendQueue() {
+    /** 2.1: кнопка «Добавить ещё» в очереди — похожие треки сразу, без ожидания конца. */
+    fun addMoreSimilar() {
+        val before = controller?.mediaItemCount ?: return
+        extendQueue(force = true)
+        val added = (controller?.mediaItemCount ?: before) - before
+        _messages.tryEmit(if (added > 0) "Добавлено похожих: $added" else "Похожих треков больше нет")
+    }
+
+    /** 2.1: «Весь плейлист» — очередь снова равна плейлисту, текущий трек играет дальше без паузы. */
+    fun restoreWholePlaylist() {
         val c = controller ?: return
-        if (closedQueue && !radio) return
-        if (!(settings.value.autoContinue || radio) || c.repeatMode != Player.REPEAT_MODE_OFF) return
-        if (c.hasNextMediaItem()) return
-        val current = c.currentMediaItem?.let { byId[it.mediaId] } ?: return
+        val src = closedSource ?: return
+        val curId = c.currentMediaItem?.mediaId
+        val at = src.indexOfFirst { it.id.toString() == curId }
+        pinned.clear()
+        if (at < 0) {
+            c.addMediaItems(c.currentMediaItemIndex + 1, src.map(::item))
+        } else {
+            val ci = c.currentMediaItemIndex
+            if (ci + 1 < c.mediaItemCount) c.removeMediaItems(ci + 1, c.mediaItemCount)
+            if (ci > 0) c.removeMediaItems(0, ci)
+            if (at > 0) c.addMediaItems(0, src.subList(0, at).map(::item))
+            if (at + 1 < src.size) c.addMediaItems(src.subList(at + 1, src.size).map(::item))
+        }
+        _messages.tryEmit("В очереди весь плейлист: ${src.size}")
+    }
+
+    private fun maybeExtendQueue() = extendQueue(force = false)
+
+    private fun extendQueue(force: Boolean) {
+        val c = controller ?: return
+        if (c.mediaItemCount == 0) return
+        if (!force) {
+            if (closedQueue && !radio) return
+            if (!(settings.value.autoContinue || radio) || c.repeatMode != Player.REPEAT_MODE_OFF) return
+            if (c.hasNextMediaItem()) return
+        }
+        // Для «Добавить ещё» опираемся на последний трек очереди — продолжение идёт от него.
+        val anchorItem = if (force) c.getMediaItemAt(c.mediaItemCount - 1) else c.currentMediaItem
+        val current = anchorItem?.let { byId[it.mediaId] } ?: c.currentMediaItem?.let { byId[it.mediaId] } ?: return
         val inQueue = (0 until c.mediaItemCount).map { c.getMediaItemAt(it).mediaId }.toHashSet()
         var pool = tracks.value.filter { it.id.toString() !in inQueue }
         // «Не повторять трек N часов»: убираем недавно звучавшее, если останется из чего выбрать.
