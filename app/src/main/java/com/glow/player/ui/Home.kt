@@ -73,6 +73,7 @@ fun HomeFeed(
     onOpenStats: () -> Unit,
     onOpenFlow: () -> Unit = {},
     onOpenYandex: () -> Unit = {},
+    onOpenVideos: () -> Unit = {},
 ) {
     val ui = LocalUi.current
     val t = ui.t
@@ -108,6 +109,10 @@ fun HomeFeed(
         } else {
             // 2.2: Яндекс Музыка — плитка сверху, только когда дополнение включено.
             if (st.look.ymOn) YandexHomeCard(vm, onOpenYandex)
+            // 2.3: видео телефона.
+            VideosHomeCard(onOpenVideos)
+            // 2.3: погода из NovaPrism и музыка под неё — только если NovaPrism стоит и делится погодой.
+            NovaWeatherCard(vm, tracks, history, onOpenPlayer)
             // 1.14 Dashboard: виджеты в порядке, который выбрал пользователь.
             homeWidgets(st.look.home).filter { it.second }.forEach { (w, _) ->
                 when (w) {
@@ -676,6 +681,71 @@ private fun ChipFlow(labels: List<String>, onClick: (String) -> Unit) {
 }
 
 /** 2.2: вход в раздел Яндекс Музыки с главной; кнопка справа сразу включает «Мою волну». */
+/** 2.3: погода NovaPrism сейчас и кнопка «музыка под погоду». */
+@Composable
+private fun NovaWeatherCard(vm: MainViewModel, tracks: List<Track>, history: List<PlayEvent>, onOpenPlayer: () -> Unit) {
+    val ui = LocalUi.current
+    val t = ui.t
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val now by androidx.compose.runtime.produceState<com.glow.player.data.NovaNow?>(null) {
+        if (com.glow.player.data.NovaWeather.installed(context)) value = com.glow.player.data.NovaWeather.current(context)
+    }
+    val w = now ?: return
+    if (tracks.isEmpty()) return
+    val mood = com.glow.player.data.NovaWeather.mood(w)
+    val shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp)
+    val temp = w.temperature?.let { v ->
+        val r = kotlin.math.round(v).toInt()
+        if (r < 0) "−${-r}°" else "$r°"
+    } ?: "—"
+    Row(
+        Modifier.fillMaxWidth().padding(bottom = 14.dp).clip(shape)
+            .background(androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(androidx.compose.ui.graphics.lerp(t.surface, MOOD_COLORS[mood] ?: ui.accent, 0.28f), t.surface)))
+            .clickable { com.glow.player.data.NovaWeather.open(context) }
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("${w.city} · $temp", color = t.text, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                "${com.glow.player.data.NovaWeather.label(w.condition)} · ${mood.title}",
+                color = t.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Box(
+            Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(50)).background(ui.accent)
+                .clickable {
+                    val list = com.glow.player.data.NovaWeather.mix(mood, vm.moodTracks(mood), history, tracks)
+                    if (list.isNotEmpty()) {
+                        vm.play(list, 0)
+                        onOpenPlayer()
+                    }
+                }
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+        ) { Text("Под погоду", color = androidx.compose.ui.graphics.Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+    }
+}
+
+/** 2.3: вход в раздел «Видео». */
+@Composable
+private fun VideosHomeCard(onOpen: () -> Unit) {
+    val ui = LocalUi.current
+    val t = ui.t
+    val shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp)
+    Row(
+        Modifier.fillMaxWidth().padding(bottom = 14.dp).clip(shape)
+            .background(androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(androidx.compose.ui.graphics.lerp(t.surface, ui.accent, 0.18f), t.surface)))
+            .clickable(onClick = onOpen)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("Видео", color = t.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text("Свечение кадра, дорожки, субтитры, картинка в картинке", color = t.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
 @Composable
 private fun YandexHomeCard(vm: MainViewModel, onOpen: () -> Unit) {
     val ui = LocalUi.current

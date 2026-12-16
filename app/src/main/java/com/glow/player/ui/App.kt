@@ -108,6 +108,9 @@ sealed interface Route {
     data object FlowR : Route
     /** 2.2: Яндекс Музыка и её списки ("likes" или "uid:kind"). */
     data object YandexR : Route
+    // 2.3: видео.
+    data object Videos : Route
+    data object VideoR : Route
     data class YandexList(val key: String) : Route
 }
 
@@ -461,9 +464,49 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
                 if (tracks.isEmpty()) return@LaunchedEffect
                 vm.runFlowRef(i.getStringExtra(com.glow.player.flow.FlowBackground.EXTRA_FLOW).orEmpty())
             }
+            // 2.3: NovaPrism просит музыку под погоду. Нет доступа к погоде — микс по времени суток.
+            i.getBooleanExtra(com.glow.player.data.NovaWeather.EXTRA_WEATHER_MIX, false) -> {
+                if (tracks.isEmpty()) return@LaunchedEffect
+                val now = com.glow.player.data.NovaWeather.current(context)
+                val mood = now?.let { com.glow.player.data.NovaWeather.mood(it) } ?: com.glow.player.data.Mood.CALM
+                val list = com.glow.player.data.NovaWeather.mix(
+                    mood,
+                    if (now != null) vm.moodTracks(mood) else emptyList(),
+                    vm.history.value,
+                    tracks,
+                )
+                if (list.isNotEmpty()) {
+                    vm.play(list, 0)
+                    if (stack.last() != Route.Player) stack.add(Route.Player)
+                }
+                if (now == null) {
+                    android.widget.Toast.makeText(
+                        context,
+                        I18n.tr("Погода NovaPrism недоступна — включил микс по времени суток"),
+                        android.widget.Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }
             i.getBooleanExtra(com.glow.player.IntentBus.EXTRA_OPEN_PLAYER, false) ->
                 if (stack.last() != Route.Player) stack.add(Route.Player)
             // Ссылка glow://pair из QR-кода ПК (если сканировали системной камерой).
+            // 2.3: уведомление видео — вернуться к картинке.
+            i.getBooleanExtra(com.glow.player.playback.VideoEngine.EXTRA_OPEN_VIDEO, false) -> {
+                if (com.glow.player.playback.VideoEngine.state.value.item != null && stack.last() != Route.VideoR) stack.add(Route.VideoR)
+            }
+            // 2.3: «Открыть с помощью Glow» — видео и музыка из файлового менеджера, мессенджера, браузера.
+            i.action == android.content.Intent.ACTION_VIEW && i.data != null && i.data?.scheme != "glow" -> {
+                val uri = i.data!!
+                val mime = i.type ?: runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
+                if (mime.startsWith("video/")) {
+                    val item = com.glow.player.playback.VideoEngine.itemFromUri(context, uri, mime)
+                    com.glow.player.playback.VideoEngine.open(context, item)
+                    if (stack.last() != Route.VideoR) stack.add(Route.VideoR)
+                } else {
+                    vm.openExternal(uri, mime)
+                    if (stack.last() != Route.Player && !wide) stack.add(Route.Player)
+                }
+            }
             i.data?.scheme == "glow" -> {
                 vm.syncPair(i.dataString.orEmpty())
                 if (stack.last() != Route.SyncR) stack.add(Route.SyncR)
@@ -472,6 +515,8 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
         com.glow.player.IntentBus.pending.value = null
     }
     var infoTrack by remember { mutableStateOf<Track?>(null) }
+    // 2.3: карточка для сторис.
+    var storyFor by remember { mutableStateOf<Track?>(null) }
     var editTrack by remember { mutableStateOf<Track?>(null) }
     val selection = remember { SelectionState(androidx.compose.runtime.mutableStateListOf()) }
     var pickFor by remember { mutableStateOf<List<Track>?>(null) }
@@ -523,6 +568,7 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
             fetchCover = vm::fetchCoverOnline,
             setAsSound = vm::setAsSound,
             share = vm::shareTrack,
+            storyCard = { storyFor = it },
             deleteTracks = { deleteRequest = it },
             openEditor = { t -> if (stack.last() != Route.AudioEdit(t.id)) stack.add(Route.AudioEdit(t.id)) },
         )
@@ -617,6 +663,7 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
                                     onOpenGroup = { go(Route.GroupR(it)) },
                                     onOpenFlow = { go(Route.FlowR) },
                                     onOpenYandex = { go(Route.YandexR) },
+                                    onOpenVideos = { go(Route.Videos) },
                                     selection = selection,
                                     onPickPlaylistFor = { pickFor = it },
                                     trackSort = settings.trackSort,
@@ -867,6 +914,8 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
                             )
                             is Route.AudioEdit -> AudioEditorScreen(vm, r.trackId, ::back)
                             Route.FlowR -> FlowScreen(vm, ::back)
+                            Route.Videos -> VideosScreen(onBack = ::back, onOpenVideo = { go(Route.VideoR) }, bottomInset = player.current != null)
+                            Route.VideoR -> VideoPlayerScreen(onLeave = ::back)
                             Route.YandexR -> YandexScreen(
                                 vm = vm, player = player, onBack = ::back,
                                 onOpenList = { go(Route.YandexList(it)) },
@@ -1008,6 +1057,13 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
                 )
                 CastPanel(vm, castPanel) { castPanel = false }
                 CastBar(vm) { castPanel = true }
+                // 2.3: видео играет звуком в фоне — плашка, чтобы вернуться к картинке или закрыть.
+                if (granted && route != Route.VideoR) {
+                    VideoPill(
+                        Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+                            .padding(start = 16.dp, end = 16.dp, bottom = if (player.current != null) BottomInset + 8.dp else 16.dp),
+                    ) { go(Route.VideoR) }
+                }
                 BookmarksPanel(
                     visible = bookmarksPanel,
                     marks = player.current?.id?.let { bookmarks[it] }.orEmpty(),
@@ -1016,6 +1072,10 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
                     onRemove = { ms -> player.current?.let { vm.removeBookmark(it.id, ms) } },
                     onDismiss = { bookmarksPanel = false },
                 )
+                storyFor?.let { st ->
+                    val pos by vm.position.collectAsStateWithLifecycle()
+                    StoryDialog(st, if (player.current?.id == st.id) pos.fraction else 0f) { storyFor = null }
+                }
                 AlarmOverlay(
                     visible = alarmRinging,
                     title = player.current?.let { "${it.artist} — ${it.title}" },

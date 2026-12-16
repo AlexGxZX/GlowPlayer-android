@@ -2374,6 +2374,70 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         c.play()
     }
 
+    /**
+     * 2.3: «Открыть с помощью Glow» для audio/*. Файл из медиатеки играет вместе со своей папкой,
+     * чужой (мессенджер, загрузки, облако) — один, с тегами из самого файла.
+     */
+    fun openExternal(uri: Uri, mime: String) {
+        viewModelScope.launch {
+            var waited = 0
+            while (controller == null && waited < 60) {
+                kotlinx.coroutines.delay(100)
+                waited++
+            }
+            val ext = withContext(Dispatchers.IO) { externalTrack(uri, mime) }
+            val lib = tracks.value
+            val storeId = if (uri.authority == "media") runCatching { android.content.ContentUris.parseId(uri) }.getOrNull() else null
+            val match = lib.firstOrNull { it.uri == uri }
+                ?: storeId?.let { id -> lib.firstOrNull { it.id == id } }
+                ?: lib.firstOrNull { ext.fileName.isNotBlank() && it.fileName.equals(ext.fileName, ignoreCase = true) && (ext.sizeBytes <= 0L || it.sizeBytes == ext.sizeBytes) }
+            com.glow.player.data.Diag.log("открыть", "файл $mime, в медиатеке: ${match != null}")
+            if (match != null) {
+                val folder = lib.filter { it.folderPath == match.folderPath && !it.isCue }
+                    .sortedWith(compareBy<Track>({ it.trackNumber }, { it.fileName.lowercase() }))
+                play(folder, folder.indexOf(match).coerceAtLeast(0))
+            } else {
+                play(listOf(ext), 0)
+            }
+        }
+    }
+
+    private fun externalTrack(uri: Uri, mime: String): Track {
+        var name = uri.lastPathSegment?.substringAfterLast('/').orEmpty()
+        var size = 0L
+        runCatching {
+            app.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    c.getString(0)?.let { name = it }
+                    if (!c.isNull(1)) size = c.getLong(1)
+                }
+            }
+        }
+        var title = name.substringBeforeLast('.').ifBlank { "Без названия" }
+        var artist = ""
+        var album = ""
+        var duration = 0L
+        runCatching {
+            val r = android.media.MediaMetadataRetriever()
+            try {
+                r.setDataSource(app, uri)
+                r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() }?.let { title = it }
+                artist = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_ARTIST).orEmpty()
+                album = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_ALBUM).orEmpty()
+                duration = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            } finally {
+                r.release()
+            }
+        }
+        // Свой диапазон id: не пересекается с MediaStore, CUE (< 0) и Яндексом (от 2^52).
+        val id = EXTERNAL_BASE + (uri.toString().hashCode().toLong() and 0xFFFFFFFFL)
+        return Track(
+            id = id, uri = uri, title = title, artist = artist, album = album, albumId = 0L,
+            durationMs = duration, dateAdded = System.currentTimeMillis() / 1000, folder = "Открыто с помощью Glow",
+            sizeBytes = size, mime = mime, fileName = name,
+        )
+    }
+
 
     // ---------- Будильник ----------
 
@@ -3305,5 +3369,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private companion object {
         const val TICK_MS = 400L
+        /** 2.3: треки, открытые «с помощью Glow» не из медиатеки. */
+        const val EXTERNAL_BASE = 1L shl 50
     }
 }

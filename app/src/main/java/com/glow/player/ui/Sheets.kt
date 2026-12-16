@@ -125,6 +125,8 @@ class TrackActions(
     /** type: RingtoneManager.TYPE_RINGTONE / TYPE_NOTIFICATION / TYPE_ALARM */
     val setAsSound: (Track, Int) -> Unit = { _, _ -> },
     val share: (Track) -> Unit = {},
+    /** 2.3: карточка «Сейчас играет» для сторис. */
+    val storyCard: (Track) -> Unit = {},
     /** Удалить файлы с телефона (сначала спросит подтверждение). */
     val deleteTracks: (List<Track>) -> Unit = {},
     /** 1.10: открыть экран альбома / исполнителя трека. */
@@ -280,6 +282,7 @@ fun TrackMenu(
             MenuItem(Icons.Rounded.CloudDownload, "Найти обложку в интернете", "Cover Art Archive · для всего альбома") { onDismiss(); actions.fetchCover(track) }
         }
         Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp).background(t.line))
+        MenuItem(Icons.Rounded.Share, "Карточка для сторис", "«Сейчас играет» · Instagram, Telegram, VK") { onDismiss(); actions.storyCard(track) }
         MenuItem(Icons.Rounded.Share, "Поделиться файлом") { onDismiss(); actions.share(track) }
         MenuItem(Icons.Rounded.MusicNote, "Поставить на звонок…", "Звонок, уведомления или будильник") { choosingSound = true }
         MenuItem(Icons.Rounded.Radio, "Радио по треку") { onDismiss(); actions.startRadio(track) }

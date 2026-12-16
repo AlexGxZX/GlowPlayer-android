@@ -31,7 +31,37 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
         handle(intent)
+        // 2.3: видео в окне «картинка в картинке».
+        com.glow.player.playback.VideoEngine.enterPip = { enterVideoPip() }
+        addOnPictureInPictureModeChangedListener { info ->
+            com.glow.player.playback.VideoEngine.inPip.value = info.isInPictureInPictureMode
+        }
         setContent { GlowApp() }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        val v = com.glow.player.playback.VideoEngine
+        if (v.screenVisible && v.state.value.playing && !v.state.value.audioOnly && v.autoPip(this)) enterVideoPip()
+    }
+
+    override fun onDestroy() {
+        com.glow.player.playback.VideoEngine.enterPip = null
+        super.onDestroy()
+    }
+
+    private fun enterVideoPip() {
+        if (Build.VERSION.SDK_INT < 26) return
+        val st = com.glow.player.playback.VideoEngine.state.value
+        val w = if (st.width > 0) (st.width * st.pixelRatio).toInt().coerceAtLeast(1) else 16
+        val h = if (st.height > 0) st.height else 9
+        // Android принимает соотношение сторон только от 1:2.39 до 2.39:1.
+        val ratio = (w.toFloat() / h).coerceIn(1f / 2.39f, 2.39f)
+        val params = android.app.PictureInPictureParams.Builder()
+            .setAspectRatio(android.util.Rational((ratio * 1000).toInt(), 1000))
+            .build()
+        runCatching { enterPictureInPictureMode(params) }
+            .onFailure { com.glow.player.data.Diag.log("видео", "PiP: ${it.message}") }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -56,6 +86,11 @@ class MainActivity : ComponentActivity() {
             intent.hasExtra(IntentBus.EXTRA_PLAYLIST) ||
             intent.hasExtra(com.glow.player.flow.FlowBackground.EXTRA_FLOW) ||
             intent.getBooleanExtra(IntentBus.EXTRA_OPEN_PLAYER, false) ||
+            // 2.3: «Музыка под погоду» из NovaPrism.
+            intent.getBooleanExtra(com.glow.player.data.NovaWeather.EXTRA_WEATHER_MIX, false) ||
+            // 2.3: уведомление видео и «Открыть с помощью Glow» (audio/*, video/*).
+            intent.getBooleanExtra(com.glow.player.playback.VideoEngine.EXTRA_OPEN_VIDEO, false) ||
+            (intent.action == Intent.ACTION_VIEW && intent.data != null) ||
             intent.data?.scheme == "glow"
         if (interesting) IntentBus.pending.value = intent
     }

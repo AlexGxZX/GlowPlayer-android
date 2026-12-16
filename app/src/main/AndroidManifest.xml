@@ -3,6 +3,8 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <!-- 2.3: раздел «Видео» (спрашивается, только когда его открывают). -->
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <!-- Только для загрузки текста/обложки по кнопке «Ещё → Найти в интернете». -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Синхронизация 2.0: запись в Music/Glow на Android 8–9. -->
@@ -33,6 +35,11 @@
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
+    <!-- 2.3: погода из NovaPrism (проверить, установлен ли, и прочитать погоду). -->
+    <queries>
+        <package android:name="com.novaprism.app" />
+    </queries>
+
     <application
         android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher"
@@ -61,6 +68,8 @@
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
+            android:supportsPictureInPicture="true"
+            android:resizeableActivity="true"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|uiMode"
             android:windowSoftInputMode="adjustResize">
             <!-- Долгий тап по плитке в шторке открывает приложение -->
@@ -78,6 +87,17 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="glow" android:host="pair" />
+            </intent-filter>
+            <!-- 2.3: «Открыть с помощью Glow» — музыка и видео из файлового менеджера, мессенджера, загрузок. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="audio/*" />
+                <data android:mimeType="video/*" />
+                <data android:mimeType="application/ogg" />
+                <data android:mimeType="application/x-flac" />
             </intent-filter>
         </activity>
 
@@ -244,6 +264,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
+
+        <!-- 2.3: видео — своё уведомление и звук в фоне («Только звук»). -->
+        <service
+            android:name=".playback.VideoService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
 
         <service
             android:name=".playback.PlaybackService"

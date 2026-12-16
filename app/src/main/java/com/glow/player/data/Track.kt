@@ -61,6 +61,10 @@ fun Track.toMediaItem(customArt: Uri? = null): MediaItem =
                 .build()
         )
         .apply {
+            // 2.3: файл, открытый «с помощью Glow» не из медиатеки, — служба найдёт его по адресу.
+            if (id >= (1L shl 50) && !Yandex.isYm(id)) {
+                setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(uri).build())
+            }
             if (clipStartMs > 0 || clipEndMs > 0) {
                 setClippingConfiguration(
                     MediaItem.ClippingConfiguration.Builder()

@@ -310,6 +310,9 @@ private fun ReportsTab(
         }
     }
 
+    // 2.3: погода года из NovaPrism — что ты слушал в дождь, снег и солнце.
+    if (period == Period.YEAR) YearWeather(history, tracks, onPlayTrack)
+
     Spacer(Modifier.height(24.dp))
     Label("В какие часы слушаешь")
     Heatmap(heat)
@@ -575,5 +578,50 @@ private fun Empty() {
         color = LocalUi.current.t.muted,
         fontSize = 13.sp,
         modifier = Modifier.padding(16.dp),
+    )
+}
+
+// ---------------------------------------------------------------- 2.3: погода года (NovaPrism)
+
+@Composable
+private fun YearWeather(history: List<PlayEvent>, tracks: List<Track>, onPlayTrack: (Track) -> Unit) {
+    val ui = LocalUi.current
+    val t = ui.t
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val installed = remember { com.glow.player.data.NovaWeather.installed(context) }
+    if (!installed) return
+    val stats = androidx.compose.runtime.produceState<List<com.glow.player.data.WeatherMusic>?>(null, history, tracks) {
+        val days = com.glow.player.data.NovaWeather.days(context)
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            com.glow.player.data.NovaWeather.yearMusic(history, days, tracks.associateBy { it.id })
+        }
+    }.value ?: return
+    Spacer(Modifier.height(24.dp))
+    Label("Погода года")
+    if (stats.isEmpty()) {
+        Text(
+            "Нет погоды из NovaPrism: открой NovaPrism и проверь, что включено «Делиться погодой с Glow».",
+            color = t.muted,
+            fontSize = 13.sp,
+            modifier = Modifier.fillMaxWidth().then(cardMod()).padding(16.dp),
+        )
+        return
+    }
+    val max = stats.maxOf { it.plays }.coerceAtLeast(1)
+    Column(Modifier.fillMaxWidth().then(cardMod()).padding(vertical = 6.dp)) {
+        stats.forEach { s -> BarRow("${s.group.title} · ${s.days} дн.", "${s.plays}", s.plays.toFloat() / max) }
+    }
+    val tops = stats.filter { it.top != null && it.topCount >= 2 }
+    if (tops.isNotEmpty()) {
+        Spacer(Modifier.height(10.dp))
+        Column(Modifier.fillMaxWidth().then(cardMod()).padding(vertical = 6.dp)) {
+            tops.forEach { s -> TrackLine(null, s.top!!, s.group.title, onPlayTrack) }
+        }
+    }
+    Text(
+        "Погода — архив ERA5 из NovaPrism для твоего города; прослушивания относятся к погоде своего дня.",
+        color = t.muted,
+        fontSize = 11.sp,
+        modifier = Modifier.padding(top = 8.dp),
     )
 }

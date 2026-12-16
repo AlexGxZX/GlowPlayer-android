@@ -148,6 +148,8 @@ class ServiceLibrary(private val context: Context) {
             when {
                 item.localConfiguration != null -> listOf(item)
                 byId[item.mediaId] != null -> listOf(playable(byId.getValue(item.mediaId)))
+                // 2.3: «Открыть с помощью Glow» — файла нет в медиатеке, играем по адресу.
+                item.requestMetadata.mediaUri != null -> listOf(item.buildUpon().setUri(item.requestMetadata.mediaUri).build())
                 else -> children(item.mediaId).filter { it.mediaMetadata.isPlayable == true }
             }
         }

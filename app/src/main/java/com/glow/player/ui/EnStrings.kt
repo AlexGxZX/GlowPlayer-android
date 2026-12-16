@@ -15,6 +15,8 @@ internal object EnStrings {
         part5(this)
         part20(this)
         part21(this)
+        partNova(this)
+        partVideo(this)
     }
     private fun part0(m: HashMap<String, String>) {
         m["\nсейчас: #"] = "\nNow: #"
@@ -1591,5 +1593,68 @@ internal object EnStrings {
         m["мягкий"] = "Soft"
         m["средний"] = "Medium"
         m["сильный"] = "Strong"
+    }
+
+    private fun partNova(m: HashMap<String, String>) {
+        m["ясно"] = "Clear"
+        m["почти ясно"] = "Mostly clear"
+        m["переменная облачность"] = "Partly cloudy"
+        m["пасмурно"] = "Overcast"
+        m["туман"] = "Fog"
+        m["морось"] = "Drizzle"
+        m["дождь"] = "Rain"
+        m["ливень"] = "Showers"
+        m["мокрый снег"] = "Sleet"
+        m["снег"] = "Snow"
+        m["гроза"] = "Thunderstorm"
+        m["погода"] = "Weather"
+        m["облачно"] = "Cloudy"
+        m["под погоду"] = "For the weather"
+        m["погода года"] = "Weather of the year"
+        m["# дн."] = "# d"
+        m["погода novaprism недоступна — включил микс по времени суток"] = "NovaPrism weather is unavailable — playing the time-of-day mix"
+        m["нет погоды из novaprism: открой novaprism и проверь, что включено «#»."] = "No weather from NovaPrism: open NovaPrism and check that «#» is on."
+        m["делиться погодой с glow"] = "Share weather with Glow"
+        m["погода — архив era# из novaprism для твоего города; прослушивания относятся к погоде своего дня."] = "Weather is the ERA# archive from NovaPrism for your city; each play counts toward the weather of its day."
+    }
+
+    private fun partVideo(m: HashMap<String, String>) {
+        m["видео"] = "Videos"
+        m["нужен доступ к видео на телефоне"] = "Access to videos on the phone is needed"
+        m["ищу видео…"] = "Looking for videos…"
+        m["# видео"] = "# videos"
+        m["свечение кадра, дорожки, субтитры, «#»"] = "frame glow, tracks, subtitles, «#»"
+        m["картинка в картинке"] = "Picture-in-picture"
+        m["разрешить доступ"] = "Allow access"
+        m["без папки"] = "No folder"
+        m["на телефоне не нашлось видео."] = "No videos found on the phone."
+        m["закрыть видео"] = "Close video"
+        m["только звук"] = "Audio only"
+        m["дорожки и субтитры"] = "Tracks and subtitles"
+        m["вписать"] = "Fit"
+        m["заполнить"] = "Fill"
+        m["растянуть"] = "Stretch"
+        m["повернуть экран"] = "Rotate screen"
+        m["дорожки"] = "Tracks"
+        m["одна дорожка"] = "Single track"
+        m["субтитры"] = "Subtitles"
+        m["выключены"] = "Off"
+        m["в файле нет субтитров"] = "No subtitles in the file"
+        m["язык запоминается для следующих видео."] = "The language is remembered for the next videos."
+        m["свечение вокруг кадра"] = "Glow around the frame"
+        m["звук в фоне, если свернуть glow"] = "Keep audio playing when Glow is minimized"
+        m["картинка в картинке при сворачивании"] = "Picture-in-picture when minimized"
+        m["яркость #%"] = "Brightness #%"
+        m["громкость #%"] = "Volume #%"
+        m["свечение кадра, дорожки, субтитры, картинка в картинке"] = "Frame glow, tracks, subtitles, picture-in-picture"
+        m["дорожка #"] = "Track #"
+        m["субтитры #"] = "Subtitles #"
+        m["карточка для сторис"] = "Story card"
+        m["«#» · instagram, telegram, vk"] = "«#» · Instagram, Telegram, VK"
+        m["постер"] = "Poster"
+        m["поделиться"] = "Share"
+        m["в галерею"] = "Save to gallery"
+        m["сохранено в pictures/glow"] = "Saved to Pictures/Glow"
+        m["открыто с помощью glow"] = "Opened with Glow"
     }
 }
