@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.TouchApp
@@ -47,6 +48,7 @@ enum class SettingsPage(val title: String, val subtitle: String, val icon: Image
     LIBRARY("Медиатека", "Вид списка, папки, CUE, тексты, анализ, дубликаты", Icons.Rounded.LibraryMusic),
     CONVENIENCE("Удобство", "Язык, панель, будильник, уведомление, виджет", Icons.Rounded.TouchApp),
     SYNC("Синхронизация", "С ПК файлом и по Wi-Fi, резервная копия", Icons.Rounded.Sync),
+    ONLINE("Онлайн", "Яндекс Музыка, прокси для онлайн-функций", Icons.Rounded.Public),
     ABOUT("Журнал и обновления", "Отправить журнал, проверить версию", Icons.Rounded.BugReport),
 }
 
@@ -64,6 +66,7 @@ fun pageOf(section: String): SettingsPage = when (section) {
     "Тексты песен", "Медиатека: инструменты" -> SettingsPage.LIBRARY
     "Синхронизация с ПК", "Синхронизация по Wi-Fi", "Резервная копия" -> SettingsPage.SYNC
     "Журнал ошибок", "Обновления" -> SettingsPage.ABOUT
+    "Яндекс Музыка", "Прокси" -> SettingsPage.ONLINE
     else -> SettingsPage.CONVENIENCE
 }
 

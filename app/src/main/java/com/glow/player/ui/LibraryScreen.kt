@@ -136,6 +136,7 @@ fun LibraryScreen(
     onOpenGroup: (String) -> Unit = {},
     /** 1.14: экран правил Glow Flow (виджет на главной). */
     onOpenFlow: () -> Unit = {},
+    onOpenYandex: () -> Unit = {},
 ) {
     val ui = LocalUi.current
     val t = ui.t
@@ -372,7 +373,7 @@ fun LibraryScreen(
                     HomeFeed(
                         vm = vm, player = player, tracks = tracks, history = history, skips = skips,
                         moodCounts = moodCounts, analyzed = analyzed, onOpenMood = onOpenMood,
-                        onOpenPlayer = onOpenPlayer, onOpenStats = onOpenStats, onOpenFlow = onOpenFlow,
+                        onOpenPlayer = onOpenPlayer, onOpenStats = onOpenStats, onOpenFlow = onOpenFlow, onOpenYandex = onOpenYandex,
                     )
                 }
                 // Плитка: по две крупные обложки в ряд.

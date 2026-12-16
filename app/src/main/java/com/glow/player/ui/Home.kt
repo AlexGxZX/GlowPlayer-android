@@ -72,6 +72,7 @@ fun HomeFeed(
     onOpenPlayer: () -> Unit,
     onOpenStats: () -> Unit,
     onOpenFlow: () -> Unit = {},
+    onOpenYandex: () -> Unit = {},
 ) {
     val ui = LocalUi.current
     val t = ui.t
@@ -105,6 +106,8 @@ fun HomeFeed(
                 vm.updateSettings { it.copy(look = it.look.copy(home = home)) }
             }
         } else {
+            // 2.2: Яндекс Музыка — плитка сверху, только когда дополнение включено.
+            if (st.look.ymOn) YandexHomeCard(vm, onOpenYandex)
             // 1.14 Dashboard: виджеты в порядке, который выбрал пользователь.
             homeWidgets(st.look.home).filter { it.second }.forEach { (w, _) ->
                 when (w) {
@@ -669,5 +672,35 @@ private fun MoreWidget(w: HomeWidget, vm: MainViewModel, player: PlayerUi, track
 private fun ChipFlow(labels: List<String>, onClick: (String) -> Unit) {
     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         items(labels, key = { it }) { l -> FilterChip(l, false) { onClick(l) } }
+    }
+}
+
+/** 2.2: вход в раздел Яндекс Музыки с главной; кнопка справа сразу включает «Мою волну». */
+@Composable
+private fun YandexHomeCard(vm: MainViewModel, onOpen: () -> Unit) {
+    val ui = LocalUi.current
+    val t = ui.t
+    val status by vm.ymStatus.collectAsStateWithLifecycle()
+    val shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp)
+    Row(
+        Modifier.fillMaxWidth().padding(bottom = 14.dp).clip(shape)
+            .background(androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(androidx.compose.ui.graphics.lerp(t.surface, ui.accent, 0.3f), t.surface)))
+            .clickable(onClick = onOpen)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("Яндекс Музыка", color = t.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text(
+                if (status?.on == true) "Моя волна, лайки и плейлисты" else "Войди по коду — без пароля",
+                color = t.muted, fontSize = 12.sp,
+            )
+        }
+        if (status?.on == true) {
+            Box(
+                Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(50)).background(ui.accent)
+                    .clickable { vm.ymStartWave() }.padding(horizontal = 14.dp, vertical = 8.dp),
+            ) { Text("Моя волна", color = androidx.compose.ui.graphics.Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+        }
     }
 }

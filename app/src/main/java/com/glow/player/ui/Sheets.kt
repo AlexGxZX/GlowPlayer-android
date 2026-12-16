@@ -229,6 +229,23 @@ fun TrackMenu(
         }
 
         val liked = track.id.toString() in favorites
+        // 2.2: трек Яндекс Музыки — файла на телефоне нет: только очередь, лайк в Яндексе и волна по треку.
+        if (com.glow.player.data.Yandex.isYm(track)) {
+            if (!shown.fromPlayer) MenuItem(Icons.Rounded.SkipNext, "Играть следующим") { actions.playNext(track); onDismiss() }
+            MenuItem(Icons.Rounded.QueueMusic, "В конец очереди") { actions.addToQueue(track); onDismiss() }
+            MenuItem(if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, if (liked) "Убрать лайк в Яндексе" else "Лайк в Яндекс Музыке") {
+                actions.toggleFavorite(track); onDismiss()
+            }
+            MenuItem(Icons.Rounded.Radio, "Волна по треку", "Яндекс Музыка подберёт похожее") { onDismiss(); actions.startRadio(track) }
+            if (shown.fromPlayer) {
+                MenuItem(Icons.Rounded.FormatQuote, "Текст песни") { onDismiss(); actions.openLyrics() }
+                MenuItem(Icons.Rounded.AutoAwesome, "Визуализатор") { onDismiss(); actions.openVisualizer() }
+                MenuItem(Icons.Rounded.GraphicEq, "Эквалайзер и звук") { onDismiss(); actions.openEqualizer() }
+                MenuItem(Icons.Rounded.Bedtime, "Таймер сна") { onDismiss(); actions.openSleepTimer() }
+                MenuItem(Icons.Rounded.SpeakerGroup, "Выход звука") { onDismiss(); actions.openOutput() }
+            }
+            return@BottomPanel
+        }
         if (!shown.fromPlayer) {
             MenuItem(Icons.Rounded.SkipNext, "Играть следующим") { actions.playNext(track); onDismiss() }
         }

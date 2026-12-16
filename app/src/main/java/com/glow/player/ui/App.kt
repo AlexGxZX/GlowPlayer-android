@@ -106,6 +106,9 @@ sealed interface Route {
     data class AudioEdit(val trackId: Long) : Route
     /** 1.14: правила Glow Flow. */
     data object FlowR : Route
+    /** 2.2: Яндекс Музыка и её списки ("likes" или "uid:kind"). */
+    data object YandexR : Route
+    data class YandexList(val key: String) : Route
 }
 
 @Composable
@@ -613,6 +616,7 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
                                     onOpenMood = { go(Route.MoodR(it)) },
                                     onOpenGroup = { go(Route.GroupR(it)) },
                                     onOpenFlow = { go(Route.FlowR) },
+                                    onOpenYandex = { go(Route.YandexR) },
                                     selection = selection,
                                     onPickPlaylistFor = { pickFor = it },
                                     trackSort = settings.trackSort,
@@ -732,6 +736,8 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
                                         )
                                     }, {
                                         ToolsSettings(vm, settings, onOpenSync = { go(Route.SyncR) }) { go(Route.Duplicates) }
+                                    }, {
+                                        OnlineSettings(vm, settings) { go(Route.YandexR) }
                                     }),
                                 )
                             }
@@ -861,6 +867,37 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
                             )
                             is Route.AudioEdit -> AudioEditorScreen(vm, r.trackId, ::back)
                             Route.FlowR -> FlowScreen(vm, ::back)
+                            Route.YandexR -> YandexScreen(
+                                vm = vm, player = player, onBack = ::back,
+                                onOpenList = { go(Route.YandexList(it)) },
+                                onOpenPlayer = { go(Route.Player) },
+                            )
+                            is Route.YandexList -> {
+                                val ymLikes by vm.ymLikes.collectAsStateWithLifecycle()
+                                val ymLists by vm.ymLists.collectAsStateWithLifecycle()
+                                val ymPls by vm.ymPlaylists.collectAsStateWithLifecycle()
+                                val likesList = r.key == "likes"
+                                val list = if (likesList) ymLikes else ymLists[r.key]
+                                LaunchedEffect(r.key) { if (list == null) vm.ymLoad(if (likesList) "likes" else "list", r.key) }
+                                PlaylistScreen(
+                                    title = if (likesList) "Мне нравится" else ymPls?.firstOrNull { it.key == r.key }?.title ?: "Плейлист",
+                                    subtitle = if (list == null) "Загружаю из Яндекс Музыки…" else "Яндекс Музыка",
+                                    tracks = list ?: emptyList(),
+                                    playlistId = null,
+                                    currentId = player.current?.id,
+                                    isPlaying = player.isPlaying,
+                                    onBack = ::back,
+                                    onPlay = vm::playPlaylistTracks,
+                                    onShuffle = vm::shufflePlaylistTracks,
+                                    onRename = {},
+                                    onDelete = {},
+                                    onMove = { _, _ -> },
+                                    onTrackMenu = { menu = it },
+                                    vm = vm,
+                                    player = player,
+                                    onOpenPlayer = { go(Route.Player) },
+                                )
+                            }
                             Route.SmartList -> SmartListScreen(
                                 vm = vm, onBack = ::back,
                                 onOpen = { go(Route.CustomSmartR(it)) },

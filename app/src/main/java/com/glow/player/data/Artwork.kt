@@ -85,9 +85,11 @@ object Artwork {
         var bitmap: Bitmap? = null
         if (isCustom) bitmap = runCatching { decodeFile(custom, size) }.getOrNull()
 
-        if (bitmap == null) bitmap = own(context, track, size)
+        // 2.2: обложка трека Яндекс Музыки — картинка с сервера Яндекса (кэш приложения).
+        if (bitmap == null && Yandex.isYm(track.id)) bitmap = withContext(Dispatchers.IO) { runCatching { Yandex.cover(context, track, size) }.getOrNull() }
+        if (bitmap == null && !Yandex.isYm(track.id)) bitmap = own(context, track, size)
         // 1.9.2: своей картинки нет — берём обложку соседа по альбому, затем по папке.
-        if (bitmap == null && !isCustom) bitmap = fromNeighbours(context, track, size)
+        if (bitmap == null && !isCustom && !Yandex.isYm(track.id)) bitmap = fromNeighbours(context, track, size)
 
         // Palette не умеет читать аппаратные битмапы — переводим в обычный.
         if (bitmap != null && bitmap.config == Bitmap.Config.HARDWARE) {

@@ -302,7 +302,12 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     private val _position = MutableStateFlow(Position())
     val position: StateFlow<Position> = _position
 
+    /** 2.2: к трекам медиатеки всегда подклеены известные треки Яндекс Музыки (очередь, история, поиск по id). */
     @Volatile private var byId: Map<String, Track> = emptyMap()
+        set(v) {
+            val ym = com.glow.player.data.Yandex.knownTracks()
+            field = if (ym.isEmpty()) v else HashMap(v).apply { putAll(ym) }
+        }
 
     /** Короткие сообщения для пользователя (показываются внизу экрана). */
     private val _messages = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -390,6 +395,8 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            // 2.2: «Моя волна» узнаёт, что дослушали, а что пропустили.
+            ymTrackChanged(mediaItem?.mediaId, listenedForCurrent)
             // Перелистнул сам в первые 30 секунд — считаем пропуском.
             val prev = currentMediaId
             if (prev != null && reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK &&
@@ -548,6 +555,8 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
             _loading.value = true
             // Чтение медиатеки, CUE и теги — в фоне; главный поток получает готовое.
             val (raw, list, map) = withContext(Dispatchers.Default) {
+                // 2.2: треки Яндекса из очереди должны быть известны до восстановления очереди.
+                com.glow.player.data.Yandex.init(app)
                 val raw = runCatching { repo.loadTracks() }.getOrDefault(emptyList())
                 val list = withCue(raw)
                 val tags = store.tags.value
@@ -687,6 +696,8 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         }
         pinned.clear()
         radio = false
+        ymWave = null
+        _ymWaveOn.value = false
         closedQueue = closed
         closedSource = if (closed) list else null
         _playlistQueue.value = closed
@@ -2095,7 +2106,8 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     /** Текущая очередь (вместе с играющим треком) в виде списка треков. */
     fun queueTracks(): List<Track> {
         val c = controller ?: return emptyList()
-        val byId = tracks.value.associateBy { it.id.toString() }
+        // 2.2: общий byId — в нём и треки Яндекс Музыки.
+        val byId = this.byId
         return (0 until c.mediaItemCount).mapNotNull { byId[c.getMediaItemAt(it).mediaId] }
     }
 
@@ -2589,6 +2601,8 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
      */
     /** Радио по треку: сам трек и бесконечное продолжение похожими. */
     fun startRadio(seed: Track) {
+        // 2.2: радио по треку Яндекса — волна Яндекса по этому треку.
+        if (com.glow.player.data.Yandex.isYm(seed)) return ymStartWave(seed)
         val c = controller ?: return
         val pool = tracks.value.filter { it.id != seed.id }
         c.shuffleModeEnabled = false
@@ -2630,6 +2644,11 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     private fun extendQueue(force: Boolean) {
         val c = controller ?: return
         if (c.mediaItemCount == 0) return
+        // 2.2: очередь «Моей волны» продолжает сам Яндекс.
+        if (ymWave != null) {
+            ymExtend(c)
+            return
+        }
         if (!force) {
             if (closedQueue && !radio) return
             if (!(settings.value.autoContinue || radio) || c.repeatMode != Player.REPEAT_MODE_OFF) return
@@ -3006,6 +3025,282 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         controller?.release()
         controller = null
         super.onCleared()
+    }
+
+    // ---------- 2.2: Яндекс Музыка (онлайн-дополнение по кнопке) ----------
+
+    data class YmLogin(val code: String, val url: String, val note: String)
+
+    private class YmWave(val session: String, @Volatile var batch: String, val ids: MutableSet<String>) {
+        @Volatile var loading = false
+    }
+
+    val ymStatus: StateFlow<com.glow.player.data.Yandex.Status?> = com.glow.player.data.Yandex.status
+    private val _ymLikes = MutableStateFlow<List<Track>?>(null)
+    val ymLikes: StateFlow<List<Track>?> = _ymLikes
+    private val _ymPlaylists = MutableStateFlow<List<com.glow.player.data.Yandex.Playlist>?>(null)
+    val ymPlaylists: StateFlow<List<com.glow.player.data.Yandex.Playlist>?> = _ymPlaylists
+    private val _ymLists = MutableStateFlow<Map<String, List<Track>>>(emptyMap())
+    val ymLists: StateFlow<Map<String, List<Track>>> = _ymLists
+    private val _ymError = MutableStateFlow("")
+    val ymError: StateFlow<String> = _ymError
+    private val _ymBusy = MutableStateFlow(false)
+    val ymBusy: StateFlow<Boolean> = _ymBusy
+    private val _ymLogin = MutableStateFlow<YmLogin?>(null)
+    val ymLogin: StateFlow<YmLogin?> = _ymLogin
+    private val _ymWaveOn = MutableStateFlow(false)
+    val ymWaveOn: StateFlow<Boolean> = _ymWaveOn
+    @Volatile private var ymWave: YmWave? = null
+    private var ymPrev: String? = null
+    private var ymLoginJob: kotlinx.coroutines.Job? = null
+    private val ymLikeLock = kotlinx.coroutines.sync.Mutex()
+
+    init {
+        // Новые треки Яндекса (лайки, плейлисты, волна) — сразу в общий byId.
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { com.glow.player.data.Yandex.init(app) }
+            com.glow.player.data.Yandex.version.collect { byId = byId }
+        }
+        // Прокси и качество действуют сразу, даже если плеер ещё не запущен.
+        viewModelScope.launch {
+            settingsRepo.settings.map { it.look.proxy to it.look.ymQuality }.distinctUntilChanged().collect { (proxy, q) ->
+                com.glow.player.data.OnlineProxy.apply(proxy)
+                com.glow.player.data.Yandex.quality = q
+            }
+        }
+        // Сердечко на треке Яндекса = лайк в Яндексе (в том числе из уведомления, пока Glow был закрыт).
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { com.glow.player.data.Yandex.init(app) }
+            settingsRepo.settings
+                .map { s -> if (s.look.ymOn) s.favorites.filter(com.glow.player.data.Yandex::isYmId).toSet() else null }
+                .distinctUntilChanged()
+                .collect { local -> if (local != null) ymLikeLock.withLockCompat { ymPushLikes(local) } }
+        }
+    }
+
+    private suspend inline fun <T> kotlinx.coroutines.sync.Mutex.withLockCompat(block: () -> T): T {
+        lock()
+        try {
+            return block()
+        } finally {
+            unlock()
+        }
+    }
+
+    /** Лайки, поставленные или снятые в Glow, — в аккаунт Яндекса. Вызывать под ymLikeLock. */
+    private suspend fun ymPushLikes(local: Set<String>) {
+        val y = com.glow.player.data.Yandex
+        if (!y.signedIn) return
+        val base = y.likedBase
+        val add = local - base
+        val rem = base - local
+        if (add.isEmpty() && rem.isEmpty()) return
+        val ok = withContext(Dispatchers.IO) {
+            runCatching {
+                y.like(add, true)
+                y.like(rem, false)
+            }
+        }
+        ok.onFailure { e ->
+            com.glow.player.data.Diag.log("yandex", "лайк: ${e.message}")
+            _messages.tryEmit(e.message ?: "Яндекс Музыка не ответила")
+            return
+        }
+        y.setLikedBase(base + add - rem)
+        _ymLikes.value = _ymLikes.value?.let { l -> add.mapNotNull { byId[it] } + l.filter { it.id.toString() !in rem } }
+        ymWave?.let { w ->
+            add.filter { it in w.ids }.forEach { ymFeedback("like", byId[it]) }
+            rem.filter { it in w.ids }.forEach { ymFeedback("unlike", byId[it]) }
+        }
+        if (add.size + rem.size == 1) _messages.tryEmit(if (add.isNotEmpty()) "Лайк в Яндекс Музыке" else "Лайк в Яндекс Музыке убран")
+    }
+
+    /** Включить или выключить раздел (выключение не выходит из аккаунта). */
+    fun ymSetOn(on: Boolean) = updateLook { it.copy(ymOn = on) }
+
+    fun ymLoad(what: String, key: String? = null) {
+        if (_ymBusy.value) return
+        val y = com.glow.player.data.Yandex
+        if (!y.signedIn) return
+        _ymBusy.value = true
+        _ymError.value = ""
+        viewModelScope.launch {
+            try {
+                when (what) {
+                    "likes" -> ymLikeLock.withLockCompat {
+                        // Сначала отправляем свои изменения, потом берём список из Яндекса.
+                        ymPushLikes(settings.value.favorites.filter(y::isYmId).toSet())
+                        val list = withContext(Dispatchers.IO) { y.likes() }
+                        val ids = list.map { it.id.toString() }.toSet()
+                        y.setLikedBase(ids)
+                        settingsRepo.update { s -> s.copy(favorites = s.favorites.filterNot(y::isYmId).toSet() + ids) }
+                        _ymLikes.value = list
+                    }
+                    "playlists" -> _ymPlaylists.value = withContext(Dispatchers.IO) { y.playlists() }
+                    "list" -> {
+                        val (uid, kind) = key.orEmpty().split(':').map { it.toLongOrNull() ?: 0L }.let { (it.getOrElse(0) { 0L }) to (it.getOrElse(1) { 0L }) }
+                        val list = withContext(Dispatchers.IO) { y.playlist(uid, kind) }
+                        _ymLists.value = _ymLists.value + (key.orEmpty() to list)
+                    }
+                }
+            } catch (e: Exception) {
+                com.glow.player.data.Diag.log("yandex", "$what: ${e.message}")
+                _ymError.value = e.message ?: "Яндекс Музыка не ответила"
+            } finally {
+                _ymBusy.value = false
+            }
+        }
+    }
+
+    fun ymRetry() {
+        _ymError.value = ""
+        _ymPlaylists.value = null
+        ymLoad("likes")
+    }
+
+    fun ymLoginStart() {
+        ymLoginJob?.cancel()
+        ymLoginJob = viewModelScope.launch {
+            val y = com.glow.player.data.Yandex
+            val code = try {
+                withContext(Dispatchers.IO) { y.loginStart() }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                _messages.tryEmit(e.message ?: "Не удалось начать вход")
+                return@launch
+            }
+            _ymLogin.value = YmLogin(code.userCode, code.url, "Жду подтверждения…")
+            val until = System.currentTimeMillis() + code.expiresIn * 1000L
+            while (true) {
+                kotlinx.coroutines.delay(code.interval * 1000L)
+                if (System.currentTimeMillis() > until) {
+                    _ymLogin.value = _ymLogin.value?.copy(note = "Код устарел — начни вход заново")
+                    return@launch
+                }
+                val st = try {
+                    withContext(Dispatchers.IO) { y.loginPoll(code.deviceCode) }
+                } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    _ymLogin.value = _ymLogin.value?.copy(note = e.message ?: "Вход не удался")
+                    return@launch
+                }
+                if (st != null) {
+                    _ymLogin.value = null
+                    _ymLikes.value = null
+                    _ymPlaylists.value = null
+                    _ymLists.value = emptyMap()
+                    _messages.tryEmit("Яндекс Музыка: вошёл как ${st.name.ifBlank { st.login }}")
+                    ymLoad("likes")
+                    return@launch
+                }
+            }
+        }
+    }
+
+    fun ymLoginCancel() {
+        ymLoginJob?.cancel()
+        _ymLogin.value = null
+    }
+
+    fun ymLogout() {
+        val y = com.glow.player.data.Yandex
+        y.logout()
+        _ymLikes.value = null
+        _ymPlaylists.value = null
+        _ymLists.value = emptyMap()
+        ymWave = null
+        _ymWaveOn.value = false
+        // Сердечки треков Яндекса принадлежали аккаунту — убираем их из избранного Glow.
+        updateSettings { s -> s.copy(favorites = s.favorites.filterNot(y::isYmId).toSet()) }
+        _messages.tryEmit("Вышел из Яндекс Музыки")
+    }
+
+    /** «Моя волна»; с треком — волна по этому треку. */
+    fun ymStartWave(seed: Track? = null) {
+        val y = com.glow.player.data.Yandex
+        if (!y.signedIn) {
+            _messages.tryEmit("Войди в Яндекс Музыку")
+            return
+        }
+        _messages.tryEmit(if (seed == null) "Запускаю «Мою волну»…" else "Волна по треку «${seed.title}»…")
+        viewModelScope.launch {
+            val b = try {
+                withContext(Dispatchers.IO) { if (seed == null) y.waveStart() else y.waveStart("track:${y.ymId(seed)}") }
+            } catch (e: Exception) {
+                _messages.tryEmit(e.message ?: "Яндекс Музыка не ответила")
+                return@launch
+            }
+            if (b.tracks.isEmpty()) {
+                _messages.tryEmit("Волна пока пустая — попробуй позже")
+                return@launch
+            }
+            controller?.let {
+                it.shuffleModeEnabled = false
+                it.repeatMode = Player.REPEAT_MODE_OFF
+            }
+            byId = byId
+            playQueue(b.tracks, 0, closed = true)
+            // playQueue сбрасывает волну — новая начинается здесь.
+            val w = YmWave(b.session, b.batch, b.tracks.map { it.id.toString() }.toMutableSet())
+            ymWave = w
+            _ymWaveOn.value = true
+            ymPrev = null
+            ymFeedback("radioStarted", null)
+            ymTrackChanged(b.tracks.first().id.toString(), 0L)
+        }
+    }
+
+    private fun ymFeedback(kind: String, t: Track?, playedSec: Double? = null) {
+        val w = ymWave ?: return
+        val y = com.glow.player.data.Yandex
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { y.waveFeedback(w.session, w.batch, kind, t?.let(y::ymFullId), playedSec) }
+        }
+    }
+
+    private fun ymTrackChanged(newId: String?, listenedMs: Long) {
+        val w = ymWave
+        if (w == null) {
+            ymPrev = null
+            return
+        }
+        val prev = ymPrev
+        if (prev != null && prev != newId) {
+            val t = byId[prev]
+            val done = t != null && t.durationMs > 0 && listenedMs >= t.durationMs - 10_000L
+            ymFeedback(if (done) "trackFinished" else "skip", t, listenedMs / 1000.0)
+        }
+        if (newId != null && newId in w.ids) {
+            if (newId != prev) {
+                ymFeedback("trackStarted", byId[newId])
+                ymPrev = newId
+            }
+        } else ymPrev = null
+    }
+
+    /** Конец очереди волны близко — подгружаем следующую партию. */
+    private fun ymExtend(c: MediaController) {
+        val w = ymWave ?: return
+        if (w.loading || c.currentMediaItemIndex < c.mediaItemCount - 2) return
+        w.loading = true
+        val y = com.glow.player.data.Yandex
+        val queue = (maxOf(0, c.mediaItemCount - 20) until c.mediaItemCount)
+            .mapNotNull { byId[c.getMediaItemAt(it).mediaId] }
+            .filter(y::isYm)
+            .map(y::ymFullId)
+        viewModelScope.launch {
+            val b = runCatching { withContext(Dispatchers.IO) { y.waveMore(w.session, queue) } }.getOrNull()
+            w.loading = false
+            if (b == null || ymWave !== w) return@launch
+            if (b.batch.isNotBlank()) w.batch = b.batch
+            val cc = controller ?: return@launch
+            val have = (0 until cc.mediaItemCount).map { cc.getMediaItemAt(it).mediaId }.toHashSet()
+            val add = b.tracks.filter { it.id.toString() !in have }
+            if (add.isEmpty()) return@launch
+            byId = byId
+            add.forEach { w.ids += it.id.toString() }
+            cc.addMediaItems(add.map(::item))
+        }
     }
 
     private companion object {

@@ -19,6 +19,10 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
@@ -71,7 +75,9 @@ class PlaybackService : MediaLibraryService() {
         com.glow.player.data.Diag.init(applicationContext)
 
         // Свой обработчик звука: эквалайзер, усиление, баланс, ReplayGain и анализ бита.
+        com.glow.player.data.Yandex.init(applicationContext)
         val player = ExoPlayer.Builder(this, renderers(analysis = true))
+            .setMediaSourceFactory(mediaSources())
             // Аудиофокус ведём сами: поведение при звонках и уведомлениях настраивается.
             .setAudioAttributes(musicAttributes, /* handleAudioFocus = */ false)
             .setHandleAudioBecomingNoisy(true)
@@ -147,6 +153,9 @@ class PlaybackService : MediaLibraryService() {
             settingsRepo.settings.collect {
                 latest = it
                 AudioFx.apply(it)
+                // 2.2: прокси и качество Яндекс Музыки — и при закрытом интерфейсе.
+                com.glow.player.data.OnlineProxy.apply(it.look.proxy)
+                com.glow.player.data.Yandex.quality = it.look.ymQuality
                 applyBitPerfect()
                 // 2.1: пропуск тишины — силами Media3 (сокращает паузы, тишину в начале и в конце).
                 player.skipSilenceEnabled = it.trimSilence && !AudioFx.bitPerfect
@@ -452,6 +461,8 @@ class PlaybackService : MediaLibraryService() {
             player.nextMediaItemIndex.takeIf { it != C.INDEX_UNSET }?.let { player.getMediaItemAt(it) },
         ).mapNotNull { item ->
             val id = item.mediaId.toLongOrNull() ?: return@mapNotNull null
+            // 2.2: треки Яндекса не меряем — файла на телефоне нет.
+            if (com.glow.player.data.Yandex.isYm(id)) return@mapNotNull null
             val uri = item.localConfiguration?.uri ?: return@mapNotNull null
             (id to uri).takeIf { store.needs(id) }
         }
@@ -467,6 +478,25 @@ class PlaybackService : MediaLibraryService() {
         .setUsage(C.USAGE_MEDIA)
         .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
         .build()
+
+    /**
+     * 2.2: адрес `ym://track/<id>` (Яндекс Музыка) при открытии подменяется прямой ссылкой на файл.
+     * ExoPlayer качает его потоком в память — на диск музыка не пишется. Остальные адреса как раньше.
+     */
+    private fun mediaSources(): DefaultMediaSourceFactory {
+        val http = DefaultHttpDataSource.Factory()
+            .setUserAgent("Glow")
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(10_000)
+            .setReadTimeoutMs(20_000)
+        val upstream = DefaultDataSource.Factory(this, http)
+        val resolving = ResolvingDataSource.Factory(upstream) { spec ->
+            if (spec.uri.scheme == com.glow.player.data.Yandex.SCHEME) {
+                spec.withUri(Uri.parse(com.glow.player.data.Yandex.streamUrl(spec.uri)))
+            } else spec
+        }
+        return DefaultMediaSourceFactory(resolving)
+    }
 
     private fun renderers(analysis: Boolean) = object : DefaultRenderersFactory(this) {
         init {
@@ -520,6 +550,7 @@ class PlaybackService : MediaLibraryService() {
         }
         val fadeMs = remain.coerceAtMost(sec * 1000L)
         val g = ExoPlayer.Builder(this, renderers(analysis = false))
+            .setMediaSourceFactory(mediaSources())
             .setAudioAttributes(musicAttributes, /* handleAudioFocus = */ false)
             .build()
         g.setMediaItem(cur, p.currentPosition)

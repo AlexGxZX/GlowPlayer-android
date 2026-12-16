@@ -141,6 +141,11 @@ data class Look(
     val flowBackground: Boolean = false,
     /** 2.0: доп. источники текстов (lyrics.ovh) и обложек (iTunes, Deezer). */
     val moreSources: Boolean = true,
+    /** 2.2: Яндекс Музыка (онлайн-дополнение по кнопке) и её качество: lossless, hq, nq. */
+    val ymOn: Boolean = false,
+    val ymQuality: String = "hq",
+    /** 2.2: прокси для онлайн-функций («хост:порт» или socks5://хост:порт); пусто — напрямую. */
+    val proxy: String = "",
 ) {
     val visibleBlocks: List<PlayerBlock>
         get() = blocks.filterNot { it.startsWith("-") }.mapNotNull { runCatching { PlayerBlock.valueOf(it) }.getOrNull() }
@@ -164,6 +169,7 @@ data class Look(
         put("home", home.joinToString(","))
         put("pst", pstyle.toJson().also { o -> pstyle.pc.takeIf { it.isNotBlank() }?.let { runCatching { o.put("pc", JSONObject(it)) } } })
         put("gc", glassCard); put("fbg", flowBackground); put("mos", moreSources)
+        put("ym", ymOn); put("ymq", ymQuality); put("pxy", proxy)
         put("pp", JSONArray().apply { presets.forEach { put(it.toJson()) } })
     }.toString()
 
@@ -239,6 +245,9 @@ data class Look(
                     glassCard = o.optBoolean("gc"),
                     flowBackground = o.optBoolean("fbg"),
                     moreSources = o.optBoolean("mos", true),
+                    ymOn = o.optBoolean("ym"),
+                    ymQuality = o.optString("ymq").ifBlank { "hq" },
+                    proxy = o.optString("pxy"),
                     presets = o.optJSONArray("pp")?.let { a -> (0 until a.length()).mapNotNull { i -> PlayerPreset.fromJson(a.optJSONObject(i)) } } ?: emptyList(),
                 )
             }.getOrDefault(Look())

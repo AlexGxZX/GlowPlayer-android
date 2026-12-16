@@ -53,7 +53,11 @@ fun Track.toMediaItem(customArt: Uri? = null): MediaItem =
                 .setTitle(title)
                 .setArtist(artist)
                 .setAlbumTitle(album)
-                .setArtworkUri(customArt ?: ContentUris.withAppendedId(ALBUM_ART, albumId))
+                .setArtworkUri(
+                    customArt
+                        ?: (if (Yandex.isYm(id)) Yandex.coverUrl(this, 400)?.let(Uri::parse) else null)
+                        ?: ContentUris.withAppendedId(ALBUM_ART, albumId),
+                )
                 .build()
         )
         .apply {
