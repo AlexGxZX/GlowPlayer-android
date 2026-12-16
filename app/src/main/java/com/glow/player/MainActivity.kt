@@ -88,7 +88,7 @@ class MainActivity : ComponentActivity() {
             intent.getBooleanExtra(IntentBus.EXTRA_OPEN_PLAYER, false) ||
             // 2.3: «Музыка под погоду» из NovaPrism.
             intent.getBooleanExtra(com.glow.player.data.NovaWeather.EXTRA_WEATHER_MIX, false) ||
-            // 2.3: уведомление видео и «Открыть с помощью Glow» (audio/*, video/*).
+            // 2.3: уведомление видео и «Открыть с помощью Glow» (музыка и видео).
             intent.getBooleanExtra(com.glow.player.playback.VideoEngine.EXTRA_OPEN_VIDEO, false) ||
             (intent.action == Intent.ACTION_VIEW && intent.data != null) ||
             intent.data?.scheme == "glow"

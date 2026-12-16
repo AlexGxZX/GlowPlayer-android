@@ -2375,7 +2375,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * 2.3: «Открыть с помощью Glow» для audio/*. Файл из медиатеки играет вместе со своей папкой,
+     * 2.3: «Открыть с помощью Glow» для музыки. Файл из медиатеки играет вместе со своей папкой,
      * чужой (мессенджер, загрузки, облако) — один, с тегами из самого файла.
      */
     fun openExternal(uri: Uri, mime: String) {

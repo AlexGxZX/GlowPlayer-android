@@ -365,7 +365,7 @@ object VideoEngine {
         _state.value = VideoState()
     }
 
-    /** Открыть видео из чужого приложения («Открыть с помощью», video/*). */
+    /** Открыть видео из чужого приложения («Открыть с помощью»). */
     fun itemFromUri(context: Context, uri: Uri, mime: String?): VideoItem {
         var title = uri.lastPathSegment?.substringAfterLast('/') ?: "Видео"
         var size = 0L
