@@ -457,7 +457,10 @@ object Yandex {
     // ---------- Обложки ----------
 
     /** Обложка трека Яндекса: качаем картинку (только avatars.yandex.net) в кэш приложения. */
-    fun cover(context: Context, t: Track, size: Int): Bitmap? = image(context, coverUrl(t, size) ?: return null)
+    fun cover(context: Context, t: Track, size: Int): Bitmap? {
+        val url = coverUrl(t, size) ?: return null
+        return image(context, url)
+    }
 
     /** Картинка Яндекса по адресу (обложки треков и плейлистов). */
     fun image(context: Context, url: String): Bitmap? {
