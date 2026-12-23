@@ -1,6 +1,53 @@
-# Glow — музыкальный плеер для Android
+<div align="center">
 
-Kotlin + Jetpack Compose + Media3 (ExoPlayer). Без рекламы и без сети: играет только музыку, которая уже лежит на телефоне.
+# Glow для Android
+
+**Музыкальный плеер, который светится цветом обложки.**
+
+Играет музыку и видео с твоего телефона. Без рекламы и подписок.
+
+### [Скачать APK](https://github.com/AlexGxZX/GlowPlayer-android/releases/latest)
+
+[Что нового](#история-версий) · [Glow для Windows](https://github.com/AlexGxZX/glow-desktop) · [English](#english)
+
+</div>
+
+## Главное
+
+- **Интерфейс из обложки.** 28 стилей, от Material You и Liquid Glass до «Лунного кота». Цвета берутся из альбома.
+- **Собери свой.** Glow Design Lab для тем, конструктор экрана плеера, главная из виджетов.
+- **Серьёзный звук.** Параметрический эквалайзер, выравнивание громкости, кроссфейд, bit-perfect.
+- **Видео.** Дорожки, субтитры, жесты, свечение вокруг кадра, картинка в картинке.
+- **Дружит с ПК.** По домашней Wi-Fi сети переносит музыку, плейлисты, историю и оценки в [Glow для Windows](https://github.com/AlexGxZX/glow-desktop) и обратно.
+
+## Возможности
+
+- FLAC, MP3, WAV, OGG, Opus, M4A/AAC. У видео — звук AC-3, E-AC-3, DTS и TrueHD.
+- Визуализатор с 7 режимами и частицы в такт музыке.
+- Аудиоредактор: обрезка, затухание, нормализация. Исходный файл не меняется.
+- Glow Flow: правила вроде «подключилась машина — включи плейлист».
+- Умные подборки, статистика, отчёты за год, карточки «Сейчас играет» для сторис.
+- Виджеты на рабочем столе, плитка в шторке, таймер сна.
+- По желанию: Яндекс Музыка, поиск текстов и обложек в интернете.
+
+## Установка
+
+1. Скачай `Glow-….apk` со [страницы выпусков](https://github.com/AlexGxZX/GlowPlayer-android/releases/latest). Нужен Android 8.0 или новее.
+2. Открой файл и разреши установку из этого источника.
+
+Дальше Glow обновляется сам: новая версия скачивается прямо в приложении.
+
+## Лицензия
+
+Glow — свободная программа под лицензией [GNU GPL 3.0](LICENSE). Код можно изучать, менять и распространять, но изменённые версии тоже должны оставаться открытыми.
+
+Чужие компоненты и их лицензии перечислены в [docs/THIRD-PARTY.md](docs/THIRD-PARTY.md).
+
+## English
+
+**Glow is a music and video player for Android that glows with the colors of the album art.** No ads, no subscriptions. It has 28 styles, a theme designer, a parametric EQ, a visualizer, an audio editor, automation rules and Wi-Fi sync with [Glow for Windows](https://github.com/AlexGxZX/glow-desktop). The interface is available in English and Russian.
+
+[Download the APK](https://github.com/AlexGxZX/GlowPlayer-android/releases/latest) (Android 8.0 or newer). Licensed under the [GNU GPL 3.0](LICENSE).
 
 ## Новое в v2.3.0 — видео, погода из NovaPrism, карточки для сторис
 
@@ -15,6 +62,11 @@ Kotlin + Jetpack Compose + Media3 (ExoPlayer). Без рекламы и без �
 - **Музыка под погоду.** Если на телефоне стоит погодное приложение NovaPrism, на главной появляется карточка: город, температура и настроение музыки под погоду (гроза — плотное, дождь — расслабленное, ночью — мрачное, снег и туман — спокойное, ясный день — светлое, жара — энергичное). Кнопка «Под погоду» включает подборку: треки нужного настроения после анализа библиотеки, иначе — то, что ты слушаешь в это время суток. NovaPrism может открыть Glow сразу с этой подборкой.
 - **Погода года.** В «Музыкальном профиле» → «Отчёты» → «Год» — сколько дней было ясно, дождливо, снежно и сколько ты слушал в такие дни, плюс любимый трек для каждой погоды. Погода — архив ERA5 из NovaPrism для его выбранного города.
 - Погоду NovaPrism отдаёт только Glow с той же подписью и только пока в NovaPrism включено «Делиться погодой с Glow» (Сцена → Glow Player). Без NovaPrism ничего не меняется.
+
+## История версий
+
+<details>
+<summary>Все прошлые версии</summary>
 
 ## Новое в v2.2.0 — Яндекс Музыка
 
@@ -412,40 +464,4 @@ Kotlin + Jetpack Compose + Media3 (ExoPlayer). Без рекламы и без �
 - 6 стилей с переключением в настройках: **Aura, Dynamic Art, Dark Premium, Clean Light, Swiss, Liquid Glass**.
 - Цвет акцента и свечения берётся из обложки (можно выключить), регулируется сила свечения, отключаются анимации.
 
-## Структура
-
-```
-app/src/main/java/com/glow/player/
-  MainActivity.kt         — точка входа
-  MainViewModel.kt        — состояние плеера, очередь, таймер сна, сохранение позиции
-  playback/PlaybackService.kt — фоновое воспроизведение (Media3)
-  playback/GlowAudioProcessor.kt — эквалайзер, усиление, баланс, анализ бита
-  playback/AudioFx.kt     — параметры звука и мост «звук → партиклы»
-  ui/Particles.kt         — партиклы
-  ui/EqualizerScreen.kt   — эквалайзер
-  ui/ColorPicker.kt       — палитра
-  widget/, tile/          — виджет и плитка в шторке
-  data/MusicRepository.kt — чтение треков с устройства
-  data/Artwork.kt         — обложки и цвет из обложки
-  data/SettingsRepository.kt — настройки и избранное (DataStore)
-  ui/Theme.kt             — токены всех стилей (цвета, скругления, свечение)
-  ui/Components.kt        — обложки, свечение, кнопки, слайдер, переключатель
-  ui/LibraryScreen.kt     — медиатека и мини-плеер
-  ui/PlayerScreen.kt      — экран воспроизведения (3 макета) и таймер сна
-  ui/QueueScreen.kt       — очередь
-  ui/SettingsScreen.kt    — настройки, выбор стиля, папки
-  ui/PlaylistScreen.kt    — плейлист и умная подборка
-  ui/StatsScreen.kt       — статистика
-  ui/Sheets.kt            — меню трека и диалог названия
-  data/LibraryStore.kt    — плейлисты и история (JSON)
-```
-
-Новый стиль добавляется так: значение в `AppStyle` + набор токенов в `tokensFor()` + миниатюра в `StylePreview`.
-
-## Дальше по плану
-
-**Идеи на потом**
-- Нейросеть для настроения и жанра (TensorFlow Lite) — точнее, чем анализ по признакам.
-- Запись тегов прямо в файл (сейчас изменения хранятся в приложении).
-- Тексты песен (встроенные и .lrc рядом с файлом).
-- Кроссфейд между треками.
+</details>
