@@ -234,7 +234,7 @@ private fun BarRow(title: String, value: String, fraction: Float) {
     val t = ui.t
     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
         Row(Modifier.fillMaxWidth()) {
-            Text(title, color = t.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, color = t.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), maxLines = 1, pixelLines = 2, overflow = TextOverflow.Ellipsis)
             Text(value, color = t.muted, fontSize = 13.sp)
         }
         Spacer(Modifier.height(6.dp))
@@ -426,7 +426,7 @@ private fun TrackLine(rank: Int?, track: Track, value: String, onPlay: (Track) -
         CoverArt(track, Modifier.size(44.dp), if (t.square) RoundedCornerShape(0.dp) else RoundedCornerShape(10.dp), size = 144)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(track.title, color = t.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(track.title, color = t.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, pixelLines = 2, overflow = TextOverflow.Ellipsis)
             Text(track.artist, color = t.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Text(value, color = t.muted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)

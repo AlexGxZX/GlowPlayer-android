@@ -645,6 +645,8 @@ internal object EnStrings {
         m["сохранить текущее оформление"] = "Save current appearance"
         m["сохранить файл синхронизации"] = "Save sync file"
         m["список"] = "List"
+        m["списки"] = "Lists"
+        m["артисты"] = "Artists"
         m["список треков"] = "Track list"
         m["спокойно"] = "Calm"
         m["спокойное"] = "Calm"

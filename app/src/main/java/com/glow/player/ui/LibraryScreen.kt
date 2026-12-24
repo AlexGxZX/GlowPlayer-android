@@ -574,7 +574,7 @@ fun LibraryScreen(
         BottomPanel(visible = groupMenu != null, onDismiss = { groupMenu = null }) {
             if (g == null) return@BottomPanel
             Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                Text(g.title, color = t.text, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(g.title, color = t.text, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, pixelLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(g.subtitle, color = t.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp).background(t.line))
@@ -723,9 +723,9 @@ private fun SearchField(value: String, onChange: (String) -> Unit) {
                 Icon(Icons.Rounded.Search, contentDescription = null, tint = t.muted, modifier = Modifier.size(20.dp))
             }
             Spacer(Modifier.width(10.dp))
-            Box(Modifier.weight(1f)) {
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                 if (value.isEmpty()) {
-                    Text("Трек, исполнитель, альбом", color = t.muted, fontSize = 15.sp)
+                    Text("Трек, исполнитель, альбом", color = t.muted, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 BasicTextField(
                     value = value,
@@ -915,6 +915,7 @@ fun TrackRow(
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
+                pixelLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(2.dp))
@@ -950,6 +951,7 @@ private fun GroupRow(group: Group, onLongClick: () -> Unit = {}, onClick: () -> 
                 fontSize = 16.sp,
                 fontWeight = if (ui.style == AppStyle.SWISS) FontWeight.Black else FontWeight.Bold,
                 maxLines = 1,
+                pixelLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(group.subtitle, color = t.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -989,7 +991,7 @@ fun MiniPlayer(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                Text(track.title.uppercase(), color = Color(0xFF0E0E0E), fontSize = 16.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(track.title.uppercase(), color = Color(0xFF0E0E0E), fontSize = 16.sp, fontWeight = FontWeight.Black, maxLines = 1, pixelLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(
                     "${track.artist.uppercase()} · ${formatTime(position.positionMs)}",
                     color = Color(0xFF0E0E0E),
@@ -1064,7 +1066,7 @@ fun MiniPlayer(
                 CoverArt(track, Modifier.size(46.dp), if (glass) CircleShape else RoundedCornerShape(if (mg) 14.dp else 12.dp), size = 144)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(track.title, color = t.text, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(track.title, color = t.text, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, pixelLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(track.artist, color = t.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 RoundIconButton(
@@ -1237,7 +1239,7 @@ private fun ArtistCircle(group: Group, modifier: Modifier, onLongClick: () -> Un
             )
         }
         Spacer(Modifier.height(8.dp))
-        Text(group.title, color = t.text, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(group.title, color = t.text, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, pixelLines = 2, overflow = TextOverflow.Ellipsis)
         Text(group.subtitle, color = t.muted, fontSize = 11.sp, maxLines = 1)
     }
 }
@@ -1275,7 +1277,8 @@ internal fun MoodGrid(counts: Map<Mood, Int>, onOpen: (Mood) -> Unit) {
                         Text(
                             if (ui.style == AppStyle.SWISS) m.title.uppercase() else m.title,
                             color = if (t.isLight) Color(0xFF16161A) else Color.White,
-                            fontSize = 16.sp, fontWeight = FontWeight.ExtraBold,
+                            // Пиксельный: один размер на всех плитках, чтобы самое длинное слово вошло целиком.
+                            fontSize = if (pixelUi()) 9.sp else 16.sp, fontWeight = FontWeight.ExtraBold,
                         )
                         Text(
                             if (n > 0) tracksWord(n) else "пока пусто",
@@ -1329,7 +1332,7 @@ private fun TrackTile(track: Track, current: Boolean, playing: Boolean, modifier
                 Modifier.align(Alignment.BottomEnd).padding(8.dp).clip(RoundedCornerShape(10.dp)).background(t.bg.copy(alpha = 0.7f)).padding(6.dp),
             ) { PlayingMark(ui.accentText, playing, Modifier.width(18.dp)) }
         }
-        Text(track.title, color = if (current) ui.accentText else t.text, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
+        Text(track.title, color = if (current) ui.accentText else t.text, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, pixelLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
         Text(track.artist, color = t.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

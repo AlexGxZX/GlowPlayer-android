@@ -280,7 +280,7 @@ private fun MonoPlayer(k: PK) = with(k) {
         Spacer(Modifier.height(28.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(title, color = t.text, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(title, color = t.text, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1, pixelLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(artist, color = t.muted, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Fav(t.muted, t.text)
@@ -312,7 +312,7 @@ private fun NordicPlayer(k: PK) = with(k) {
         Column(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(30.dp)).background(t.surface).padding(horizontal = 20.dp, vertical = 18.dp),
         ) {
-            Text(title, color = t.text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, color = t.text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, pixelLines = 2, overflow = TextOverflow.Ellipsis)
             Text(artist, color = t.muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(10.dp))
             Bar(LocalUi.current.accentText, t.line, 6.dp)
@@ -350,7 +350,7 @@ private fun GalleryPlayer(k: PK) = with(k) {
                 Row(verticalAlignment = Alignment.Top) {
                     Text("%02d".format(player.currentIndex + 1), color = t.muted, fontSize = 12.sp, modifier = Modifier.width(34.dp).padding(top = 3.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(title, color = t.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(title, color = t.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, pixelLines = 2, overflow = TextOverflow.Ellipsis)
                         Text(listOfNotNull(artist, album.ifBlank { null }, year).joinToString(" — "), color = t.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     Fav(t.muted, t.text)
@@ -484,7 +484,7 @@ private fun ModularPlayer(k: PK) = with(k) {
         Tile(Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(title, color = t.text, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(title, color = t.text, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, pixelLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(artist, color = t.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 StarRow(vm, track)
@@ -518,7 +518,7 @@ private fun ModularPlayer(k: PK) = with(k) {
                 Row(Modifier.padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                     CoverArt(e.track, Modifier.size(30.dp), RoundedCornerShape(7.dp), size = 96)
                     Spacer(Modifier.width(10.dp))
-                    Text(e.track.title, color = t.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Text(e.track.title, color = t.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, pixelLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     Text(e.track.artist, color = t.muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(90.dp))
                 }
             }
@@ -625,7 +625,7 @@ private fun AeroPlayer(k: PK) = with(k) {
             ) {
                 Cover(Modifier.fillMaxWidth().aspectRatio(1f).border(1.dp, t.text.copy(alpha = 0.25f), RoundedCornerShape(20.dp)), RoundedCornerShape(20.dp))
                 Spacer(Modifier.height(16.dp))
-                Text(title, color = t.text, fontSize = 21.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(title, color = t.text, fontSize = 21.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, pixelLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(artist, color = t.muted, fontSize = 14.sp, maxLines = 1)
                 Spacer(Modifier.height(8.dp))
                 Bar(ice, t.text.copy(alpha = 0.12f), 2.dp, thumb = true)
@@ -681,7 +681,7 @@ private fun DotMatrixPlayer(k: PK) = with(k) {
             Cover(Modifier.matchParentSize().padding(18.dp), CircleShape)
         }
         Spacer(Modifier.weight(0.3f))
-        Text(title.uppercase(), color = t.text, fontSize = 20.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(title.uppercase(), color = t.text, fontSize = 20.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, maxLines = 1, pixelLines = 2, overflow = TextOverflow.Ellipsis)
         Text(artist.uppercase(), color = t.muted, fontSize = 13.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
         Spacer(Modifier.height(10.dp))
         DotSeekBar(pos.fraction, vm::seekTo, red, t.line)

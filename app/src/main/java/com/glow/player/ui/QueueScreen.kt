@@ -187,7 +187,7 @@ fun QueueScreen(vm: MainViewModel, player: PlayerUi, autoContinue: Boolean, onBa
                         Spacer(Modifier.width(16.dp))
                         Column(Modifier.weight(1f)) {
                             Text("СЕЙЧАС ИГРАЕТ", color = ui.accentText, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                            Text(cur.title, color = t.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(cur.title, color = t.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, pixelLines = 2, overflow = TextOverflow.Ellipsis)
                             Text(cur.artist, color = t.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         PlayingMark(ui.accentText, player.isPlaying, height = 18.dp)
@@ -256,7 +256,7 @@ fun QueueScreen(vm: MainViewModel, player: PlayerUi, autoContinue: Boolean, onBa
                         CoverArt(entry.track, Modifier.size(48.dp), if (swiss) RoundedCornerShape(0.dp) else RoundedCornerShape(12.dp), size = 144)
                         Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(entry.track.title, color = t.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(entry.track.title, color = t.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, pixelLines = 2, overflow = TextOverflow.Ellipsis)
                             Text(
                                 "${entry.track.artist} · ${formatTime(entry.track.durationMs)}",
                                 color = t.muted,
@@ -295,7 +295,7 @@ fun QueueScreen(vm: MainViewModel, player: PlayerUi, autoContinue: Boolean, onBa
                             CoverArt(tr, Modifier.size(42.dp), if (swiss) RoundedCornerShape(0.dp) else RoundedCornerShape(10.dp), size = 144)
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(tr.title, color = t.text.copy(alpha = 0.85f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(tr.title, color = t.text.copy(alpha = 0.85f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, pixelLines = 2, overflow = TextOverflow.Ellipsis)
                                 Text(tr.artist, color = t.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             Text("Следующим", color = ui.accentText, fontSize = 12.sp, fontWeight = FontWeight.Bold)

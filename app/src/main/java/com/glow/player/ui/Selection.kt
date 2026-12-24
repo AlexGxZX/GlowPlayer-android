@@ -334,7 +334,7 @@ fun PickTracksScreen(
                     CoverArt(tr, Modifier.size(46.dp), if (t.square) RoundedCornerShape(0.dp) else RoundedCornerShape(12.dp), size = 144)
                     Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(tr.title, color = if (already) t.muted else t.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(tr.title, color = if (already) t.muted else t.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, pixelLines = 2, overflow = TextOverflow.Ellipsis)
                         Text(if (already) "Уже в плейлисте" else tr.artist, color = t.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     CheckMark(checked, disabled = already)

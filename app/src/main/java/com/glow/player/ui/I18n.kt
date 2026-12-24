@@ -1,6 +1,7 @@
 package com.glow.player.ui
 
 import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -9,6 +10,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
@@ -85,9 +87,20 @@ fun Text(
     minLines: Int = 1,
     onTextLayout: ((TextLayoutResult) -> Unit)? = null,
     style: TextStyle = LocalTextStyle.current,
+    /** Сколько строк можно занять пиксельным шрифтом: он вдвое шире, и длинному названию одной мало. */
+    pixelLines: Int = maxLines,
 ) {
     val lang = I18n.lang
     val shown = remember(text, lang) { I18n.tr(text) }
+    if (isPixelFont(fontFamily ?: style.fontFamily)) {
+        PixelText(
+            text = remember(shown) { AnnotatedString(shown) }, modifier = modifier,
+            color = color.takeOrElse { style.color.takeOrElse { LocalContentColor.current } },
+            style = style.merge(fontSize = fontSize, fontFamily = fontFamily, textAlign = textAlign ?: TextAlign.Unspecified, textDecoration = textDecoration),
+            overflow = overflow, softWrap = softWrap, maxLines = pixelLines, onTextLayout = onTextLayout,
+        )
+        return
+    }
     androidx.compose.material3.Text(
         text = shown, modifier = modifier, color = color, fontSize = fontSize, fontStyle = fontStyle,
         fontWeight = fontWeight, fontFamily = fontFamily, letterSpacing = letterSpacing,
@@ -118,6 +131,15 @@ fun Text(
     onTextLayout: (TextLayoutResult) -> Unit = {},
     style: TextStyle = LocalTextStyle.current,
 ) {
+    if (inlineContent.isEmpty() && isPixelFont(fontFamily ?: style.fontFamily)) {
+        PixelText(
+            text = text, modifier = modifier,
+            color = color.takeOrElse { style.color.takeOrElse { LocalContentColor.current } },
+            style = style.merge(fontSize = fontSize, fontFamily = fontFamily, textAlign = textAlign ?: TextAlign.Unspecified, textDecoration = textDecoration),
+            overflow = overflow, softWrap = softWrap, maxLines = maxLines, onTextLayout = onTextLayout,
+        )
+        return
+    }
     androidx.compose.material3.Text(
         text = text, modifier = modifier, color = color, fontSize = fontSize, fontStyle = fontStyle,
         fontWeight = fontWeight, fontFamily = fontFamily, letterSpacing = letterSpacing,

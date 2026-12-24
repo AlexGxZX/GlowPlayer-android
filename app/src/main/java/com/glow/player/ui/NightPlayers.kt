@@ -151,7 +151,7 @@ private fun PK.TitleRow(titleSize: Int = 26) {
     val t = ui.t
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(title, color = t.text, fontSize = titleSize.sp, fontWeight = ui.traits.titleWeight, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, color = t.text, fontSize = titleSize.sp, fontWeight = ui.traits.titleWeight, maxLines = 1, pixelLines = 2, overflow = TextOverflow.Ellipsis)
             Text(artist, color = t.muted, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         NIco(
@@ -465,7 +465,7 @@ internal fun NightTrackRow(
         }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(track.title, color = if (current) ui.accentText else t.text, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(track.title, color = if (current) ui.accentText else t.text, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, pixelLines = 2, overflow = TextOverflow.Ellipsis)
             Text(track.artist, color = t.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Spacer(Modifier.width(8.dp))

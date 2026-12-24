@@ -119,7 +119,7 @@ fun LyricsScreen(
                     CoverArt(track, Modifier.size(40.dp), RoundedCornerShape(if (t.square) 0.dp else 10.dp), bitmap = bitmap)
                     Spacer(Modifier.width(10.dp))
                     Column {
-                        Text(track?.title ?: "—", color = t.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(track?.title ?: "—", color = t.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, pixelLines = 2, overflow = TextOverflow.Ellipsis)
                         Text(
                             lyrics?.source?.title ?: track?.artist.orEmpty(),
                             color = t.muted, fontSize = 12.sp, maxLines = 1,

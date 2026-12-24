@@ -404,7 +404,7 @@ fun HintBubble(text: String, visible: Boolean, onDismiss: () -> Unit) {
                 .panelSurface(RoundedCornerShape(if (ui.t.square) 0.dp else 12.dp))
                 .padding(horizontal = 12.dp, vertical = 8.dp),
         ) {
-            androidx.compose.material3.Text(
+            Text(
                 text,
                 color = ui.t.text,
                 fontSize = 13.sp,

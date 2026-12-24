@@ -403,7 +403,7 @@ private fun SyncRow(i: SyncItem, checked: Boolean, onToggle: () -> Unit) {
         ) { if (checked) Icon(Icons.Rounded.Check, null, tint = Color.White, modifier = Modifier.size(16.dp)) }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(i.title, color = t.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(i.title, color = t.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, pixelLines = 2, overflow = TextOverflow.Ellipsis)
             Text(
                 listOf(i.artist, i.format, sizeText(i.size)).filter { it.isNotBlank() }.joinToString(" · "),
                 color = t.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,

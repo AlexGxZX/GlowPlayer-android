@@ -93,7 +93,7 @@ private fun MissingCard(m: MissingTrack, vm: MainViewModel) {
             .border(1.dp, t.line, shape)
             .padding(14.dp),
     ) {
-        Text(m.known.title, color = t.text, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(m.known.title, color = t.text, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, pixelLines = 2, overflow = TextOverflow.Ellipsis)
         Text(m.known.artist, color = t.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (m.uses.isNotBlank()) Text(m.uses, color = ui.accentText, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
         Spacer(Modifier.height(10.dp))

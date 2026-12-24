@@ -355,7 +355,7 @@ private fun MaterialYouPlayer(k: PK, wavy: Boolean) = with(k) {
         Spacer(Modifier.weight(0.4f))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(title, color = t.text, fontSize = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(title, color = t.text, fontSize = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1, pixelLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(artist, color = t.muted, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             M3Fav()
@@ -498,7 +498,7 @@ private fun TonalCardsPlayer(k: PK) = with(k) {
         TonalCard(Modifier.fillMaxWidth(), tone = 1) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(title, color = t.text, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(title, color = t.text, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1, pixelLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(artist, color = t.muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 M3Fav()
@@ -522,7 +522,7 @@ private fun TonalCardsPlayer(k: PK) = with(k) {
             TonalCard(Modifier.weight(1.6f).height(92.dp), tone = 1, onClick = onQueue) {
                 Text("Далее", color = t.muted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 val next = player.upNext.firstOrNull()?.track
-                Text(next?.title ?: "Очередь закончится", color = t.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(next?.title ?: "Очередь закончится", color = t.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, pixelLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(next?.artist.orEmpty(), color = t.muted, fontSize = 12.sp, maxLines = 1)
             }
             TonalCard(Modifier.weight(1f).height(92.dp), tone = 2, onClick = onLyrics) {

@@ -586,6 +586,7 @@ private fun AuraPlayer(
                             else -> androidx.compose.ui.unit.TextUnit.Unspecified
                         },
                         maxLines = if (immersive || tr.editorial) 2 else 1,
+                        pixelLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
@@ -1026,7 +1027,7 @@ private fun GlassPlayer(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text(track?.title ?: "—", color = white, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(track?.title ?: "—", color = white, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, pixelLines = 2, overflow = TextOverflow.Ellipsis)
                         Text(track?.artist ?: "", color = soft, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     if (ui.layout.showFavorite) RoundIconButton(

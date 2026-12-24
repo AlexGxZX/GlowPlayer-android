@@ -266,7 +266,7 @@ private fun ColumnScope.ConstructorBlock(k: PK, b: PlayerBlock): Unit = with(k) 
                 // По центру: слева пустое место размером с кнопку «Избранное», чтобы текст стоял ровно посередине.
                 if (center) Spacer(Modifier.size(48.dp))
                 Column(Modifier.weight(1f), horizontalAlignment = if (center) Alignment.CenterHorizontally else Alignment.Start) {
-                    Text(title, color = t.text, fontSize = ps.titleSize.sp, fontWeight = weight, fontFamily = font, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(title, color = t.text, fontSize = ps.titleSize.sp, fontWeight = weight, fontFamily = font, maxLines = 1, pixelLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(artist, color = t.muted, fontSize = (ps.titleSize * 2 / 3).sp, fontFamily = font, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 CIco(if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, "Избранное", if (liked) ui.accentText else t.text) { track?.let(vm::toggleFavorite) }

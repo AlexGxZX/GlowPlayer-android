@@ -201,7 +201,7 @@ fun TrackMenu(
             CoverArt(track, Modifier.size(52.dp), if (t.radius == 0.dp) RoundedCornerShape(0.dp) else RoundedCornerShape(12.dp), size = 144)
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
-                Text(track.title, color = t.text, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(track.title, color = t.text, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, pixelLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(track.artist, color = t.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }

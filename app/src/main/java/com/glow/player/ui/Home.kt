@@ -363,14 +363,16 @@ private fun TodayCard(history: List<PlayEvent>, tracks: List<Track>) {
         Modifier.fillMaxWidth().clip(shape).background(t.surface).border(1.dp, t.line, shape).padding(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f)) {
+        // Слева цифры целиком, имя исполнителя берёт остаток: широкий шрифт иначе сжимал цифры в столбик.
+        Column {
             Text("${stats.first} мин", color = ui.accentText, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
             Text(tracksWord(stats.second), color = t.muted, fontSize = 13.sp)
         }
         if (stats.third != null) {
-            Column(horizontalAlignment = Alignment.End) {
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) {
                 Text("чаще всего", color = t.muted, fontSize = 11.sp)
-                Text(stats.third!!, color = t.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(stats.third!!, color = t.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, pixelLines = 2, textAlign = androidx.compose.ui.text.style.TextAlign.End, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -420,7 +422,7 @@ private fun ContinueCard(track: Track, playing: Boolean, live: Boolean, onClick:
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Text(if (live) "ПРОДОЛЖИТЬ" else "ВКЛЮЧИТЬ СНОВА", color = ui.accentText, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                Text(track.title, color = t.text, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(track.title, color = t.text, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, pixelLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(
                     if (live) track.artist else "${track.artist} · радио",
                     color = t.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -478,12 +480,14 @@ private fun MixTile(title: String, subtitle: String, covers: List<Track>, highli
 private fun CoverRow(list: List<Track>, onClick: (Track) -> Unit) {
     val ui = LocalUi.current
     val t = ui.t
+    // Узкие карточки: пиксельный шрифт сразу мелкий, чтобы у соседних был один размер.
+    val pixel = pixelUi()
     LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         items(list, key = { it.id }) { tr ->
             Column(Modifier.width(110.dp).clickable { onClick(tr) }) {
                 CoverArt(tr, Modifier.size(110.dp), if (t.square) RoundedCornerShape(0.dp) else RoundedCornerShape(16.dp), size = 256)
-                Text(tr.title, color = t.text, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
-                Text(tr.artist, color = t.muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(tr.title, color = t.text, fontSize = if (pixel) 9.sp else 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, pixelLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
+                Text(tr.artist, color = t.muted, fontSize = if (pixel) 9.sp else 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -741,7 +745,7 @@ private fun VideosHomeCard(onOpen: () -> Unit) {
     ) {
         Column(Modifier.weight(1f)) {
             Text("Видео", color = t.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            Text("Свечение кадра, дорожки, субтитры, картинка в картинке", color = t.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("Свечение кадра, дорожки, субтитры, картинка в картинке", color = t.muted, fontSize = 12.sp, maxLines = 1, pixelLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
 }

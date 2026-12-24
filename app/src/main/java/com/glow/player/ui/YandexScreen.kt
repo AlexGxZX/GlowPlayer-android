@@ -311,7 +311,7 @@ private fun YmTileView(tile: YmTile, modifier: Modifier, onClick: () -> Unit) {
                 CoverArt(null, Modifier.fillMaxSize(), shape, bitmap = bmp, size = 400)
             }
         }
-        Text(tile.title, color = t.text, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
+        Text(tile.title, color = t.text, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, pixelLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
         Text(tile.sub, color = t.muted, fontSize = 12.sp, maxLines = 1)
     }
 }

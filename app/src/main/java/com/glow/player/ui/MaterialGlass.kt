@@ -336,6 +336,10 @@ fun FloatingNavBar(selected: LibTab, onSelect: (LibTab) -> Unit, haze: HazeState
             .border(1.dp, t.line, shape)
         }
     }
+    // Пиксельный шрифт: ширина вкладки по длине подписи, чтобы соседние не слипались.
+    val pixel = pixelUi()
+    fun slot(label: String, plain: Float): Float = if (pixel) I18n.tr(shortTab(label)).length + 1.2f else plain
+    val moreLabel = if (selected in extra) selected.label else "Ещё"
     Row(
         modifier
             .padding(horizontal = if (flush) 0.dp else 20.dp)
@@ -347,11 +351,11 @@ fun FloatingNavBar(selected: LibTab, onSelect: (LibTab) -> Unit, haze: HazeState
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         main.forEach { (tab, icon) ->
-            NavItem(tab.label, icon, tab == selected, Modifier.weight(1f)) { onSelect(tab) }
+            NavItem(tab.label, icon, tab == selected, Modifier.weight(slot(tab.label, 1f))) { onSelect(tab) }
         }
-        Box(Modifier.weight(0.8f)) {
+        Box(Modifier.weight(slot(moreLabel, 0.8f))) {
             NavItem(
-                if (selected in extra) selected.label else "Ещё",
+                moreLabel,
                 Icons.Rounded.MoreHoriz,
                 selected in extra,
                 Modifier.fillMaxWidth(),
@@ -382,12 +386,22 @@ private fun navIcon(tab: LibTab): ImageVector = when (tab) {
     LibTab.FOLDERS -> Icons.Rounded.Folder
 }
 
+/** Короткие подписи вкладок для пиксельного шрифта. */
+private fun shortTab(label: String): String = when (label) {
+    LibTab.PLAYLISTS.label -> "Списки"
+    LibTab.ARTISTS.label -> "Артисты"
+    LibTab.FAVORITES.label -> "Любимое"
+    else -> label
+}
+
 @Composable
 private fun NavItem(label: String, icon: ImageVector, on: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val ui = LocalUi.current
     val t = ui.t
     val swiss = ui.style == AppStyle.SWISS
     val nav = characterFor(ui.style).nav
+    // Широкому пиксельному шрифту: короткие подписи и небольшое скругление, иначе край вкладки срезает буквы.
+    val pixel = pixelUi()
     val pillTarget = when {
         nav == NavKind.UNDERLINE || nav == NavKind.LINE -> Color.Transparent
         nav == NavKind.DOCK && on -> ui.accent.copy(alpha = 0.35f)
@@ -413,7 +427,7 @@ private fun NavItem(label: String, icon: ImageVector, on: Boolean, modifier: Mod
         modifier
             .fillMaxHeight()
             .padding(vertical = if (swiss) 0.dp else 6.dp)
-            .clip(if (swiss) androidx.compose.ui.graphics.RectangleShape else RoundedCornerShape(if (nav == NavKind.DOCK) 16.dp else 26.dp))
+            .clip(if (swiss) androidx.compose.ui.graphics.RectangleShape else RoundedCornerShape(if (pixel) 10.dp else if (nav == NavKind.DOCK) 16.dp else 26.dp))
             .background(pill)
             .drawBehind {
                 // Индикатор выбранной вкладки: градиентная черта (Holo) или точка (Premium, Immersive).
@@ -439,7 +453,7 @@ private fun NavItem(label: String, icon: ImageVector, on: Boolean, modifier: Mod
         Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(22.dp))
         // В доке подпись только у выбранной вкладки.
         if (on || nav != NavKind.DOCK) Text(
-            if (swiss) label.uppercase() else label,
+            (if (pixel) shortTab(label) else label).let { if (swiss) it.uppercase() else it },
             color = fg,
             fontSize = if (swiss) 9.sp else 10.sp,
             fontWeight = if (on || swiss) FontWeight.Bold else FontWeight.Medium,

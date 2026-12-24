@@ -172,7 +172,7 @@ fun AlarmOverlay(visible: Boolean, title: String?, onStop: () -> Unit, onSnooze:
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(32.dp)) {
                 Text("Доброе утро", color = t.muted, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                 Text(time, color = t.text, fontSize = 88.sp, fontWeight = FontWeight.Black)
-                if (title != null) Text(title, color = t.muted, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (title != null) Text(title, color = t.muted, fontSize = 15.sp, maxLines = 1, pixelLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(48.dp))
                 Box(
                     Modifier

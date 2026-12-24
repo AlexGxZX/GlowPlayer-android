@@ -98,7 +98,7 @@ fun MinimalTrackRow(
         ) {
             val fg = if (current) Color.Black else Color.White
             Column(Modifier.weight(1f)) {
-                Text(track.title.uppercase(), color = fg, fontSize = 17.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(track.title.uppercase(), color = fg, fontSize = 17.sp, fontWeight = FontWeight.Black, maxLines = 1, pixelLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(track.artist.uppercase(), color = fg.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.Black, maxLines = 1)
             }
             if (checked != null) right() else Text(formatTime(track.durationMs), color = fg, fontSize = 14.sp, fontWeight = FontWeight.Black)
@@ -117,7 +117,7 @@ fun MinimalTrackRow(
                 CoverArt(track, Modifier.size(44.dp), RoundedCornerShape(if (false) 12.dp else 8.dp), size = 144)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(track.title, color = if (current) hl else t.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(track.title, color = if (current) hl else t.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, pixelLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(track.artist, color = t.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 if (checked != null) right() else Text(formatTime(track.durationMs), color = t.muted, fontSize = 12.sp)
