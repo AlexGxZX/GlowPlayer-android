@@ -126,7 +126,7 @@ fun SelectionTopBar(count: Int, allSelected: Boolean, onSelectAll: () -> Unit, o
         Text(
             if (allSelected) "Снять все" else "Все",
             color = ui.accentText, fontSize = 14.sp, fontWeight = FontWeight.Bold,
-            modifier = Modifier.clickable(role = Role.Button, onClick = onSelectAll).padding(12.dp),
+            modifier = Modifier.clickable(role = Role.Button, onClick = onSelectAll).tapHeight(48.dp).padding(12.dp),
         )
     }
 }

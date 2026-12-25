@@ -523,7 +523,7 @@ private fun SideBtn(k: PK, b: SideButton, sc: Float = 1f) = with(k) {
 @Composable
 private fun CIco(icon: ImageVector, desc: String, tint: Color, size: Dp = 24.dp, box: Dp = 48.dp, onClick: () -> Unit) {
     var hint by remember { mutableStateOf(false) }
-    Box(Modifier.size(box).pressable(bounded = false, onLongClick = { hint = true }, onClick = onClick), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(box).tourSpot(spotOf(desc)).pressable(bounded = false, onLongClick = { hint = true }, onClick = onClick), contentAlignment = Alignment.Center) {
         Icon(icon, contentDescription = desc, tint = tint, modifier = Modifier.size(size))
         HintBubble(desc, hint) { hint = false }
     }

@@ -541,9 +541,24 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
     var editTrack by remember { mutableStateOf<Track?>(null) }
     val selection = remember { SelectionState(androidx.compose.runtime.mutableStateListOf()) }
     var pickFor by remember { mutableStateOf<List<Track>?>(null) }
+    // 2.5: вопрос перед удалением плейлиста, подсказки и тур.
+    var confirm by remember { mutableStateOf<ConfirmRequest?>(null) }
+    var tourOffer by remember { mutableStateOf(false) }
+    val tipsReady by vm.tipsReady.collectAsStateWithLifecycle()
+    fun startTour() {
+        tourOffer = false
+        while (stack.size > 1) stack.removeAt(stack.lastIndex)
+        Tour.running = true
+    }
+    fun tourSeen() { if (!settings.look.tourDone) vm.updateSettings { it.copy(look = it.look.copy(tourDone = true)) } }
     val anyOverlay = menu != null || nameRequest != null || sleepMenu || infoTrack != null || editTrack != null ||
-        pickFor != null || (selection.active && stack.last() == Route.Library)
+        pickFor != null || confirm != null || HelpBus.open != null || Tour.running || (selection.active && stack.last() == Route.Library)
     BackHandler(enabled = stack.size > 1 && !anyOverlay) { back() }
+    // Тур предлагаем один раз: когда музыка нашлась, человек на главном экране и ничего не открыто.
+    val calm = granted && tipsReady && !settings.look.tourDone && tracks.isNotEmpty() && route == Route.Library && !anyOverlay && !alarmRinging
+    LaunchedEffect(calm) {
+        if (calm) { kotlinx.coroutines.delay(1800); tourOffer = true } else tourOffer = false
+    }
 
     // Язык интерфейса.
     LaunchedEffect(settings.language) { I18n.lang = settings.language; I18n.reset() }
@@ -597,6 +612,14 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
         )
     }
 
+    // Сколько места снизу занимают мини-плеер и панель вкладок.
+    val toastTop = route == Route.Player || route == Route.Visualizer || route == Route.LyricsR || route == Route.Car || route == Route.VideoR || anyOverlay
+    val toastLift = (if (route == Route.Library && settings.bottomNav) GlassNavHeight else 0.dp) + when {
+        player.current == null || wide -> 14.dp
+        route == Route.Library || route is Route.PlaylistR || route is Route.Smart || route is Route.MoodR || route is Route.GroupR ||
+            route is Route.CustomSmartR || route == Route.YandexR || route is Route.YandexList || route == Route.Videos -> 88.dp
+        else -> 14.dp
+    }
     val depthTilt = rememberTilt(ui.depth && ui.animations)
     val colorScheme = if (tokens.isLight) lightColorScheme(primary = accent) else darkColorScheme(primary = accent)
     MaterialTheme(colorScheme = colorScheme) {
@@ -786,6 +809,8 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
                                                     backgroundPicker.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                                                 },
                                                 onClearBackground = vm::clearCustomBackground,
+                                                onOpenEq = { go(Route.Equalizer) },
+                                                onTour = ::startTour,
                                                 onPickCueFolder = { cueFolderPicker.launch(null) },
                                                 onClearCueFolder = vm::clearCueFolder,
                                                 onM3uImport = { m3uImport.launch(arrayOf("audio/x-mpegurl", "audio/mpegurl", "application/vnd.apple.mpegurl", "*/*")) },
@@ -840,6 +865,7 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
                             )
                             Route.Equalizer -> EqualizerScreen(
                                 settings = settings,
+                                device = currentOutput,
                                 onChange = vm::updateSettings,
                                 onPreview = { b, p, bal -> vm.previewEq(b, p, bal) },
                                 onSavePreset = {
@@ -876,8 +902,14 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
                                             nameRequest = NameRequest("Переименовать", playlist.name, "Сохранить") { vm.renamePlaylist(playlist.id, it) }
                                         },
                                         onDelete = {
-                                            vm.deletePlaylist(playlist.id)
-                                            back()
+                                            confirm = ConfirmRequest(
+                                                "Удалить «${playlist.name}»?",
+                                                "Плейлист исчезнет насовсем. Сами треки останутся на телефоне.",
+                                                "Удалить",
+                                            ) {
+                                                vm.deletePlaylist(playlist.id)
+                                                back()
+                                            }
                                         },
                                         onMove = { from, to -> vm.movePlaylistItem(playlist.id, from, to) },
                                         onTrackMenu = { menu = it },
@@ -1110,16 +1142,37 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
                     onStop = { vm.stopAlarm() },
                     onSnooze = { vm.stopAlarm(snooze = true) },
                 )
+                HelpPanel()
+                TourOffer(
+                    visible = tourOffer, newcomer = vm.freshInstall,
+                    modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+                        .padding(start = 14.dp, end = 14.dp, bottom = toastLift),
+                    onStart = { tourSeen(); startTour() }, onLater = { tourOffer = false; tourSeen() },
+                )
+                TourOverlay(
+                    hasTrack = player.current != null && !wide,
+                    onPlace = { place ->
+                        val want = if (place == TourPlace.PLAYER) Route.Player else Route.Library
+                        if (stack.last() != want) {
+                            while (stack.size > 1) stack.removeAt(stack.lastIndex)
+                            if (want != Route.Library) stack.add(want)
+                        }
+                    },
+                    onFinish = { while (stack.size > 1) stack.removeAt(stack.lastIndex); tourSeen() },
+                )
                 // Всплывающее сообщение.
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = toast != null,
+                    visible = toast != null && !Tour.running,
                     enter = fadeIn(tween(200)),
                     exit = fadeOut(tween(300)),
-                    modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 8.dp),
+                    // 2.5: не поверх заголовка и кнопок. В плеере — под верхней строкой, на остальных экранах — над мини-плеером.
+                    modifier = if (toastTop) Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 68.dp)
+                    else Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = toastLift),
                 ) {
                     Box(
                         Modifier
                             .padding(horizontal = 20.dp)
+                            .clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null) { toast = null }
                             .panelSurface(RoundedCornerShape(if (tokens.radius == 0.dp) 0.dp else 18.dp))
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                     ) {
@@ -1158,6 +1211,7 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
                     onDismiss = { pickFor = null },
                 )
                 NameDialog(request = nameRequest, onDismiss = { nameRequest = null })
+                ConfirmDialog(confirm) { confirm = null }
                 DeleteFilesDialog(deleteRequest, onConfirm = { list -> selection.clear(); vm.deleteFiles(list) }, onDismiss = { deleteRequest = null })
             }
         }

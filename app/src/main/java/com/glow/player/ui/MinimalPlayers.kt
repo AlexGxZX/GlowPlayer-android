@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -161,7 +162,7 @@ private fun Screen(background: Modifier, content: @Composable ColumnScope.() -> 
 private fun Ico(icon: ImageVector, desc: String, tint: Color, size: Dp = 26.dp, box: Dp = 48.dp, onClick: () -> Unit) {
     var hint by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     Box(
-        Modifier.size(box).pressable(bounded = false, onLongClick = { hint = true }, onClick = onClick),
+        Modifier.size(box).tourSpot(spotOf(desc)).pressable(bounded = false, onLongClick = { hint = true }, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, contentDescription = desc, tint = tint, modifier = Modifier.size(size))
@@ -211,7 +212,7 @@ private fun PK.Links(color: Color, upper: Boolean = false, font: FontFamily? = n
 private fun LinkText(text: String, color: Color, font: FontFamily?, onClick: () -> Unit) {
     Text(
         text, color = color, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, fontFamily = font, letterSpacing = 0.8.sp,
-        modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 4.dp, vertical = 8.dp),
+        modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(role = Role.Button, onClick = onClick).tapHeight().padding(horizontal = 4.dp, vertical = 8.dp),
     )
 }
 
@@ -375,15 +376,15 @@ private fun BrutalistPlayer(k: PK) = with(k) {
     val t = ui.t
     val y = ui.accent
     Screen(t.bg) {
-        Row(Modifier.fillMaxWidth().border(3.dp, t.text).padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("← НАЗАД", color = t.text, fontSize = 13.sp, fontWeight = FontWeight.Black, modifier = Modifier.clickable(onClick = onClose))
-            Spacer(Modifier.weight(1f))
-            Text("ЕЩЁ +", color = t.text, fontSize = 13.sp, fontWeight = FontWeight.Black, modifier = Modifier.clickable(onClick = onMore))
+        // Нажимается вся половина полосы, а не только слово.
+        Row(Modifier.fillMaxWidth().height(52.dp).border(3.dp, t.text)) {
+            BarHalf("← НАЗАД", Alignment.CenterStart, onClose)
+            BarHalf("ЕЩЁ +", Alignment.CenterEnd, onMore)
         }
         Spacer(Modifier.height(12.dp))
-        Text(
+        FitText(
             title.uppercase(), color = t.text, fontSize = 52.sp, lineHeight = 50.sp, fontWeight = FontWeight.Black,
-            letterSpacing = (-2).sp, maxLines = 3, overflow = TextOverflow.Ellipsis,
+            letterSpacing = (-2).sp, maxLines = 3, min = 0.4f,
         )
         Box(Modifier.fillMaxWidth().background(y).padding(horizontal = 8.dp, vertical = 4.dp)) {
             Text(artist.uppercase(), color = t.bg, fontSize = 16.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -432,6 +433,13 @@ private fun PK.ModesRow(muted: Color) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
         Ico(Icons.Rounded.Shuffle, "Перемешать", if (player.shuffle) ui.accentText else muted, 22.dp, onClick = vm::toggleShuffle)
         Ico(repeatIcon, "Повтор", if (player.repeatMode != Player.REPEAT_MODE_OFF) ui.accentText else muted, 22.dp, onClick = vm::cycleRepeat)
+    }
+}
+
+@Composable
+private fun RowScope.BarHalf(text: String, align: Alignment, onClick: () -> Unit) {
+    Box(Modifier.weight(1f).fillMaxHeight().tourSpot(if (text.startsWith("ЕЩЁ")) "more" else null).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 14.dp), contentAlignment = align) {
+        Text(text, color = LocalUi.current.t.text, fontSize = 15.sp, fontWeight = FontWeight.Black, maxLines = 1)
     }
 }
 
@@ -527,7 +535,7 @@ private fun ModularPlayer(k: PK) = with(k) {
         Row(Modifier.fillMaxWidth().height(46.dp), horizontalArrangement = Arrangement.spacedBy(gap)) {
             Tile(Modifier.weight(1f).fillMaxHeight(), onClick = onLyrics) { Text("Текст", color = t.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
             Tile(Modifier.weight(1f).fillMaxHeight(), onClick = onQueue) { Text("Очередь", color = t.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
-            Tile(Modifier.weight(1f).fillMaxHeight(), onClick = onMore) {
+            Tile(Modifier.weight(1f).fillMaxHeight().tourSpot("more"), onClick = onMore) {
                 Text(if (player.sleepAt != null) "Ещё ●" else "Ещё", color = if (player.sleepAt != null) ui.accentText else t.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             }
         }

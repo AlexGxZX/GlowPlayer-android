@@ -236,7 +236,7 @@ fun rememberLowPower(): Boolean {
 
 /** Ряд из пяти звёзд. Нажатие на текущую оценку снимает её. */
 @Composable
-fun Stars(value: Int, onRate: (Int) -> Unit, modifier: Modifier = Modifier, size: androidx.compose.ui.unit.Dp = 30.dp) {
+fun Stars(value: Int, onRate: (Int) -> Unit, modifier: Modifier = Modifier, size: androidx.compose.ui.unit.Dp = 30.dp, touch: androidx.compose.ui.unit.Dp = size + 10.dp) {
     val ui = LocalUi.current
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         for (i in 1..5) {
@@ -245,19 +245,19 @@ fun Stars(value: Int, onRate: (Int) -> Unit, modifier: Modifier = Modifier, size
                 contentDescription = "$i из 5",
                 tint = if (i <= value) ui.accentText else ui.t.muted.copy(alpha = 0.6f),
                 modifier = Modifier
-                    .size(size + 10.dp)
+                    .size(touch)
                     .clip(CircleShape)
                     .clickable { onRate(i) }
-                    .padding(5.dp),
+                    .padding((touch - size) / 2),
             )
         }
     }
 }
 
-/** Звёзды на экране плеера: маленькие и спокойные, чтобы не спорить с обложкой. */
+/** Звёзды на экране плеера: маленькие и спокойные, чтобы не спорить с обложкой, но нажимать удобно (2.5). */
 @Composable
 fun StarRow(vm: com.glow.player.MainViewModel, track: com.glow.player.data.Track?, modifier: Modifier = Modifier) {
     track ?: return
     val ratings by vm.ratings.collectAsStateWithLifecycle()
-    Stars(ratings[track.id] ?: 0, { vm.setRating(track, it) }, modifier.padding(start = 0.dp), size = 16.dp)
+    Stars(ratings[track.id] ?: 0, { vm.setRating(track, it) }, modifier, size = 18.dp, touch = 38.dp)
 }

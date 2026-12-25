@@ -29,7 +29,7 @@ object Backup {
 
     /** Что не нужно класть в копию: кэши и временные файлы. */
     // 2.3.2: вход в Яндекс Музыку (токен) в копию не кладём — архив могут переслать или выложить.
-    private fun skip(f: File) = f.name.endsWith(".tmp") || f.name == "yandex.json" || f.path.contains("/cache/")
+    private fun skip(f: File) = f.name.endsWith(".tmp") || SafeFile.isService(f) || f.name == "yandex.json" || f.path.contains("/cache/")
 
     suspend fun export(context: Context, uri: Uri): Boolean = withContext(Dispatchers.IO) {
         runCatching {
@@ -59,12 +59,14 @@ object Backup {
     private fun read(context: Context, input: InputStream): Boolean {
         val root = context.filesDir.canonicalFile
         var count = 0
+        var older = false
         ZipInputStream(input.buffered()).use { zip ->
             while (true) {
                 val e = zip.nextEntry ?: break
                 val target = File(root, e.name).canonicalFile
                 // Защита от путей вида ../../ — пишем только внутрь своей папки.
                 if (!target.path.startsWith(root.path + File.separator)) continue
+                if (e.name == "plays_old.json") older = true
                 if (e.isDirectory) {
                     target.mkdirs()
                 } else {
@@ -74,6 +76,8 @@ object Backup {
                 }
             }
         }
+        // В копии до 2.5 старых счётчиков нет: оставить нынешние — значит посчитать прослушивания дважды.
+        if (count > 0 && !older) listOf("plays_old.json", "plays_old.json.bak").forEach { File(root, it).delete() }
         return count > 0
     }
 

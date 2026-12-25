@@ -106,6 +106,7 @@ data class Position(val positionMs: Long = 0L, val durationMs: Long = 0L) {
 }
 
 enum class SmartKind(val title: String, val subtitle: String) {
+    DAILY("Подборка дня", "Давно не слушал — каждый день новая"),
     RECENT("Недавно добавленные", "За последние 30 дней"),
     TOP("Часто слушаю", "Больше всего прослушиваний"),
     FORGOTTEN("Давно не слушал", "Нравилось, но больше месяца не играло"),
@@ -178,8 +179,8 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     val listening: StateFlow<Map<String, Long>> = store.listening
 
     /** Сколько раз играл каждый трек. */
-    val playCounts: StateFlow<Map<Long, Int>> = store.history.map { h ->
-        h.groupingBy { it.trackId }.eachCount()
+    val playCounts: StateFlow<Map<Long, Int>> = combine(store.history, store.older) { h, o ->
+        store.playCounts(h, o)
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
     /** Данные декодера о текущем потоке (формат, частота, битрейт, ReplayGain). */
@@ -348,9 +349,9 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun runSmart(s: com.glow.player.data.CustomSmart): List<Track> {
         val h = history.value
-        val counts = HashMap<Long, Int>()
+        val counts = store.playCounts()
         val last = HashMap<Long, Long>()
-        h.forEach { e -> counts[e.trackId] = (counts[e.trackId] ?: 0) + 1; if ((last[e.trackId] ?: 0) < e.at) last[e.trackId] = e.at }
+        h.forEach { e -> if ((last[e.trackId] ?: 0) < e.at) last[e.trackId] = e.at }
         val ctx = com.glow.player.data.SmartContext(counts, ratings.value, store.skips.value, settings.value.favorites, last)
         return com.glow.player.data.SmartEngine.run(s, tracks.value, ctx)
     }
@@ -762,7 +763,23 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** 2.5: настройки прочитаны и решено, что показывать как новое (до этого тур не предлагаем). */
+    val tipsReady = MutableStateFlow(false)
+
+    /** Glow только что установили, а не обновили. */
+    val freshInstall: Boolean by lazy {
+        runCatching { app.packageManager.getPackageInfo(app.packageName, 0).let { it.firstInstallTime == it.lastUpdateTime } }.getOrDefault(false)
+    }
+
     init {
+        viewModelScope.launch {
+            if (settingsRepo.settings.first().look.newSeen == null) {
+                // Новичку новое — всё: отмечать «новое» незачем.
+                val seen = if (freshInstall) com.glow.player.ui.WhatsNew.items.map { it.id }.toSet() else emptySet()
+                settingsRepo.update { it.copy(look = it.look.copy(newSeen = it.look.newSeen ?: seen)) }
+            }
+            tipsReady.value = true
+        }
         com.glow.player.playback.VideoEngine.onClosed = ::videoClosed
         com.glow.player.playback.VideoEngine.onFlow = { flowEngine.event(it) }
         refreshVideos()
@@ -868,6 +885,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         val now = System.currentTimeMillis()
         val month = 30L * 24 * 60 * 60 * 1000
         return when (kind) {
+            SmartKind.DAILY -> dailyPicks().map { it.track }
             SmartKind.RECENT -> list.filter { now - it.dateAdded * 1000 < month }.sortedByDescending { it.dateAdded }
             SmartKind.TOP -> list.filter { (counts[it.id] ?: 0) > 0 }.sortedByDescending { counts[it.id] ?: 0 }.take(100)
             SmartKind.NEVER -> list.filter { (counts[it.id] ?: 0) == 0 }
@@ -888,6 +906,51 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
                 }.sortedByDescending { counts[it.id] ?: 0 }
             }
         }
+    }
+
+    /** 2.5: подборка дня. Составленная сегодня хранится до завтра: новые прослушивания и оценки её не меняют. */
+    fun dailyPicks(): List<com.glow.player.data.DailyPicks.Pick> = synchronized(dailyLock) {
+        val list = tracks.value
+        val plays = history.value
+        if (list.isEmpty()) return emptyList()
+        val prefs = app.getSharedPreferences("daily", 0)
+        val day = java.util.Calendar.getInstance().let { "${it.get(java.util.Calendar.YEAR)}-${it.get(java.util.Calendar.DAY_OF_YEAR)}" }
+        val fresh by lazy {
+            com.glow.player.data.DailyPicks.of(list, plays, store.skips.value, settings.value.favorites, ratings.value)
+        }
+        // Пока история не прочитана, решать рано.
+        if (plays.isEmpty()) return fresh
+        if (prefs.getString("day", "") == day) {
+            val last = HashMap<Long, Long>()
+            plays.forEach { e -> if ((last[e.trackId] ?: 0L) < e.at) last[e.trackId] = e.at }
+            val now = System.currentTimeMillis()
+            val saved = prefs.getString("ids", "").orEmpty().split(",").mapNotNull { byId[it] }.map { t ->
+                com.glow.player.data.DailyPicks.Pick(t, last[t.id]?.let { ((now - it) / 86_400_000L).toInt() } ?: -1)
+            }
+            if (saved.isNotEmpty()) return saved
+        }
+        prefs.edit().putString("day", day).putString("ids", fresh.joinToString(",") { it.track.id.toString() }).apply()
+        fresh
+    }
+    private val dailyLock = Any()
+
+    /** 2.5: «Умный микс» — порядок по темпу и напору. [first] ставится первым. */
+    private fun tempoOrder(list: List<Track>, first: Track? = null): List<Track> {
+        val feats = features.value
+        val recent = recentlyHeard()
+        val all = if (first != null) listOf(first) + list else list
+        return com.glow.player.data.SmartMix.order(
+            all.size, if (first != null) 0 else -1,
+            { i -> feats[all[i].id].let { f -> com.glow.player.data.SmartMix.Song(f?.bpm ?: 0f, f?.energy ?: 0f, all[i].artist) } },
+            late = { i -> all[i].id in recent },
+        ).map { all[it] }.let { if (first != null) it.drop(1) else it }
+    }
+
+    /** Что звучало за последние часы («Не повторять трек», иначе 6 часов). */
+    private fun recentlyHeard(): Set<Long> {
+        val hours = settings.value.noRepeatHours.takeIf { it > 0 } ?: 6
+        val since = System.currentTimeMillis() - hours * 3_600_000L
+        return history.value.asSequence().filter { it.at >= since }.map { it.trackId }.toHashSet()
     }
 
     // ---------- Управление ----------
@@ -926,7 +989,10 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     private fun shuffleQueue(list: List<Track>, closed: Boolean) {
         val c = controller ?: return
         if (list.isEmpty()) return
-        if (settings.value.smartShuffle) {
+        if (settings.value.look.tempoMix && features.value.isNotEmpty()) {
+            c.shuffleModeEnabled = false
+            playQueue(tempoOrder(list), 0, closed)
+        } else if (settings.value.smartShuffle) {
             // Свой порядок: чередуем исполнителей, недавно звучавшее — в конец.
             c.shuffleModeEnabled = false
             playQueue(smartOrder(list), 0, closed)
@@ -938,9 +1004,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     /** Умное перемешивание: без двух одинаковых исполнителей подряд, свежее вперёд. */
     fun smartOrder(list: List<Track>): List<Track> {
-        val hours = settings.value.noRepeatHours.takeIf { it > 0 } ?: 6
-        val since = System.currentTimeMillis() - hours * 3_600_000L
-        val recent = history.value.asSequence().filter { it.at >= since }.map { it.trackId }.toHashSet()
+        val recent = recentlyHeard()
         val fresh = list.filter { it.id !in recent }.shuffled().toMutableList()
         val stale = list.filter { it.id in recent }.shuffled().toMutableList()
         val out = ArrayList<Track>(list.size)
@@ -967,6 +1031,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         val at = lastPinned(c) + 1
         if (c.shuffleModeEnabled && at == c.mediaItemCount) GlowShuffleOrder.insertAfter = at to tracks.size
         c.addMediaItems(at, tracks.map(::item))
+        _messages.tryEmit(if (tracks.size == 1) "Сыграет следующим" else "Сыграют следующими: ${tracks.size}")
     }
 
     /** Номер последнего закреплённого сразу за текущим (или самого текущего) — в том порядке, в котором играет. */
@@ -1065,6 +1130,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         if (tracks.isEmpty()) return
         if (c.mediaItemCount == 0) return play(tracks, 0)
         c.addMediaItems(tracks.map(::item))
+        _messages.tryEmit(if (tracks.size == 1) "Добавлено в конец очереди" else "Добавлено в конец очереди: ${tracks.size}")
     }
 
     /** 1.13: аудиоредактор — остановить музыку на время предпросмотра. */
@@ -1700,6 +1766,8 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         val r = withContext(Dispatchers.Default) {
             runCatching { com.glow.player.data.SyncFile.parse(text, tracks.value) }.getOrNull()
         } ?: return "Это не файл синхронизации Glow"
+        store.ready()
+        ratingStore.ready()
         return withContext(Dispatchers.Main) {
             var created = 0
             r.playlists.forEach { (name, ids) -> if (ids.isNotEmpty() && store.mergePlaylist(name, ids)) created++ }
@@ -2095,6 +2163,8 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     /** Слить документ другого устройства. Ничего не удаляется. Возвращает итог (JSON) и строку для человека. */
     private suspend fun syncDataImport(text: String): Pair<org.json.JSONObject, String> {
         val inc = withContext(Dispatchers.Default) { com.glow.player.data.SyncData.parse(text, tracks.value) }
+        store.ready()
+        ratingStore.ready()
         return withContext(Dispatchers.Main) {
             val favNow = settings.value.favorites
             val newFav = inc.favorites.map { it.toString() }.filter { it !in favNow }
@@ -2424,13 +2494,8 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             settingsRepo.update { old ->
                 val n = transform(old)
-                // Эквалайзер для каждого устройства: правки запоминаются за текущими наушниками.
-                val dev = AudioRoute.current.value
-                if (n.deviceEq && dev != null && (!EqProfile.sameEq(old, n) || !old.deviceEq)) {
-                    n.copy(deviceProfiles = n.deviceProfiles + (dev.key to EqProfile.encode(n)))
-                } else {
-                    n
-                }
+                // Правки звука запоминаются за теми наушниками, у которых он свой, остальные — за общим.
+                com.glow.player.playback.DeviceEq.edited(old, n, AudioRoute.current.value?.key)
             }
         }
     }
@@ -2459,7 +2524,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         val present = list.map { it.id }.toHashSet()
         val inPlaylists = HashMap<Long, Int>()
         store.playlists.value.forEach { p -> p.trackIds.forEach { inPlaylists[it] = (inPlaylists[it] ?: 0) + 1 } }
-        val plays = history.value.groupingBy { it.trackId }.eachCount()
+        val plays = store.playCounts()
         val favs = settings.value.favorites.mapNotNull { it.toLongOrNull() }.toSet()
         val stars = ratings.value
         val referenced = inPlaylists.keys + plays.keys + favs + stars.keys + store.tags.value.keys
@@ -3016,7 +3081,9 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
                 return
             }
         }
-        val picks = rankSimilar(current, pool, 10)
+        // «Умный микс»: из похожих берём те, что ближе по темпу к играющему и друг к другу.
+        val picks = if (settings.value.look.tempoMix) tempoOrder(rankSimilar(current, pool, 30), current).take(10)
+        else rankSimilar(current, pool, 10)
         c.addMediaItems(picks.map(::item))
     }
 

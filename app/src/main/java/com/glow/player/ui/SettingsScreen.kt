@@ -88,19 +88,29 @@ fun SettingsScreen(
     val t = ui.t
     val sections = extraSections.ifEmpty { listOf(extras) }
     var pickerOpen by remember { mutableStateOf(false) }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    SettingsJump(listState)
+    // Раздел открывали — «новое» в нём больше не новое.
+    if (page != null) androidx.compose.runtime.DisposableEffect(page) {
+        onDispose {
+            val ids = WhatsNew.items.filter { it.page == page }.map { it.id }
+            onChange { s -> s.look.newSeen?.let { seen -> if (seen.containsAll(ids)) s else s.copy(look = s.look.copy(newSeen = seen + ids)) } ?: s }
+        }
+    }
     Box(Modifier.fillMaxSize()) {
         if (ui.style == AppStyle.GLASS) GlassBackdrop(ui.accent)
         // Список ленивый: строится только то, что видно на экране, — настройки открываются мгновенно.
         LazyColumn(
             Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding(),
+            state = listState,
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
         ) {
             item(key = "s0") { Column {
             if (ui.oneHand) Spacer(Modifier.height((androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.2f).dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 RoundIconButton(Icons.Rounded.ArrowBack, "Назад", onBack, background = t.surface, glassy = ui.style == AppStyle.GLASS)
-                Text(
-                    page?.title ?: "Настройки",
+                FitText(
+                    page?.title ?: "Настройки", maxLines = 2,
                     color = t.text,
                     fontSize = 26.sp,
                     fontWeight = FontWeight.ExtraBold,
@@ -414,7 +424,7 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
-                        Text("Эквалайзер и звук", color = t.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text("Эквалайзер и звук", modifier = Modifier.settingsSpot("Эквалайзер и звук"), color = t.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                         Text(
                             if (settings.eqEnabled) "Включён · ${settings.eqPreset}" else "Выключен",
                             color = t.muted,
@@ -461,7 +471,7 @@ fun SettingsScreen(
             Card {
                 Column(Modifier.padding(16.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Кроссфейд", color = t.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Box(Modifier.weight(1f)) { RowTitle("Кроссфейд") }
                         Text(
                             if (settings.crossfadeSec == 0) "Выкл" else "${settings.crossfadeSec} с",
                             color = ui.accentText, fontSize = 13.sp, fontWeight = FontWeight.Bold,
@@ -482,6 +492,13 @@ fun SettingsScreen(
                 SwitchRow("Умное перемешивание", "Без одного исполнителя подряд, недавно звучавшее — в конец", settings.smartShuffle) { on ->
                     onChange { it.copy(smartShuffle = on) }
                 }
+                Divider()
+                SwitchRow(
+                    "Умный микс",
+                    if (analyzedCount == 0) "Перемешивает так, чтобы темп не скакал. Сначала нужен анализ музыки: «Медиатека» → «Анализ музыки»"
+                    else "Перемешивает так, чтобы темп не скакал. Темп известен у $analyzedCount из $totalCount треков",
+                    settings.look.tempoMix,
+                ) { on -> onChange { it.copy(look = it.look.copy(tempoMix = on)) } }
                 Divider()
                 Column(Modifier.padding(16.dp)) {
                     Text("Не повторять трек", color = t.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
@@ -699,7 +716,7 @@ fun AccentSlider(
 internal fun SectionLabel(text: String) {
     val t = LocalUi.current.t
     Spacer(Modifier.height(26.dp))
-    Text(text.uppercase(), color = t.muted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+    Text(text.uppercase(), color = t.muted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp, modifier = Modifier.settingsSpot("= $text"))
     Spacer(Modifier.height(10.dp))
 }
 
@@ -725,11 +742,12 @@ internal fun SwitchRow(title: String, subtitle: String, checked: Boolean, onChan
         Modifier
             .fillMaxWidth()
             .heightIn(min = 64.dp)
+            .settingsSpot(title)
             .padding(start = 16.dp, end = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
-            Text(title, color = t.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            RowTitle(title)
             Text(subtitle, color = t.muted, fontSize = 12.sp)
         }
         GlowSwitch(checked, onChange)
@@ -751,8 +769,8 @@ private fun StyleCard(style: AppStyle, selected: Boolean, modifier: Modifier, on
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         StylePreview(style, Modifier.fillMaxWidth().height(120.dp).clip(RoundedCornerShape(if (style == AppStyle.SWISS) 2.dp else 12.dp)))
-        Text(style.title, color = t.text, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(start = 4.dp))
-        Text(style.subtitle, color = t.muted, fontSize = 11.sp, modifier = Modifier.padding(start = 4.dp, bottom = 4.dp))
+        FitText(style.title, color = t.text, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, maxLines = 2, modifier = Modifier.padding(start = 4.dp))
+        FitText(style.subtitle, maxLines = 3, color = t.muted, fontSize = 11.sp, modifier = Modifier.padding(start = 4.dp, bottom = 4.dp))
     }
 }
 

@@ -559,7 +559,7 @@ private fun MapTab(tracks: List<Track>, features: Map<Long, TrackFeatures>, mood
 private fun StatTile(title: String, value: String, modifier: Modifier) {
     val ui = LocalUi.current
     Column(modifier.padding(16.dp)) {
-        Text(value, color = ui.t.text, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        FitText(value, min = 0.45f, color = ui.t.text, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
         Text(title, color = ui.t.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
     }
 }

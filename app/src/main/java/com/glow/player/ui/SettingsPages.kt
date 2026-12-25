@@ -31,6 +31,8 @@ import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,6 +69,7 @@ fun pageOf(section: String): SettingsPage = when (section) {
     "Синхронизация с ПК", "Синхронизация по Wi-Fi", "Резервная копия" -> SettingsPage.SYNC
     "Журнал ошибок", "Обновления" -> SettingsPage.ABOUT
     "Яндекс Музыка", "Прокси" -> SettingsPage.ONLINE
+    // Остальное, в том числе «Подсказки» и «Удобство».
     else -> SettingsPage.CONVENIENCE
 }
 
@@ -80,6 +83,10 @@ fun showSection(section: String): Boolean {
 /** Главная страница настроек: список разделов. */
 @Composable
 fun SettingsHub(version: String, onBack: () -> Unit, onOpen: (SettingsPage) -> Unit) {
+    var query by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf("") }
+    androidx.activity.compose.BackHandler(query.isNotEmpty()) { query = "" }
+    val lang = I18n.lang
+    val found = androidx.compose.runtime.remember(query, lang) { SettingsIndex.find(query) }
     val ui = LocalUi.current
     val t = ui.t
     Box(Modifier.fillMaxSize()) {
@@ -94,8 +101,24 @@ fun SettingsHub(version: String, onBack: () -> Unit, onOpen: (SettingsPage) -> U
                     Text("Настройки", color = t.text, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(start = 12.dp))
                 }
                 Spacer(Modifier.height(16.dp))
+                SearchField(query, "Найти настройку") { query = it }
+                Spacer(Modifier.height(10.dp))
             }
-            items(SettingsPage.entries) { p ->
+            if (query.isNotBlank()) {
+                if (found.isEmpty()) item {
+                    Text("Такой настройки нет. Попробуй другое слово", color = t.muted, fontSize = 14.sp, modifier = Modifier.padding(vertical = 18.dp))
+                }
+                items(found) { f ->
+                    val page = pageOf(f.section)
+                    Column(
+                        Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(t.radius)).background(t.surface)
+                            .pressable(onClick = { SettingsIndex.target = f; onOpen(page) }).padding(horizontal = 16.dp, vertical = 12.dp),
+                    ) {
+                        Text(f.title, color = t.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text(I18n.tr(page.title) + " → " + I18n.tr(f.section), color = t.muted, fontSize = 12.sp)
+                    }
+                }
+            } else items(SettingsPage.entries) { p ->
                 Row(
                     Modifier.fillMaxWidth().padding(vertical = 5.dp).clip(RoundedCornerShape(t.radius)).background(t.surface)
                         .pressable(onClick = { onOpen(p) }).padding(16.dp),
@@ -105,7 +128,10 @@ fun SettingsHub(version: String, onBack: () -> Unit, onOpen: (SettingsPage) -> U
                         Icon(p.icon, null, tint = ui.accentText, modifier = Modifier.size(22.dp))
                     }
                     Column(Modifier.weight(1f).padding(start = 14.dp)) {
-                        Text(p.title, color = t.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(p.title, color = t.text, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f, fill = false))
+                            if (hasNew(p)) NewDot(Modifier.padding(start = 8.dp))
+                        }
                         Text(p.subtitle, color = t.muted, fontSize = 12.sp)
                     }
                     Icon(Icons.Rounded.ChevronRight, null, tint = t.muted)

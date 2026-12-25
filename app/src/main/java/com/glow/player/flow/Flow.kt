@@ -224,7 +224,7 @@ class FlowStore(context: Context) {
     val graphs: StateFlow<List<FlowGraph>> = _graphs
 
     suspend fun load() = withContext(Dispatchers.IO) {
-        val text = runCatching { file.readText() }.getOrNull()
+        val text = com.glow.player.data.SafeFile.read(file) { JSONObject(it); it }
         _rules.value = text?.let { runCatching { parse(it) }.getOrNull() } ?: emptyList()
         _graphs.value = text?.let { runCatching { parseGraphs(it) }.getOrNull() } ?: emptyList()
     }
@@ -239,7 +239,7 @@ class FlowStore(context: Context) {
         save()
     }
 
-    private suspend fun save() = withContext(Dispatchers.IO) { runCatching { file.writeText(encode(_rules.value, _graphs.value)) } }
+    private suspend fun save() = withContext(Dispatchers.IO) { runCatching { com.glow.player.data.SafeFile.write(file, encode(_rules.value, _graphs.value)) } }
 
     companion object {
         fun encode(list: List<FlowRule>, graphs: List<FlowGraph> = emptyList()): String = JSONObject()

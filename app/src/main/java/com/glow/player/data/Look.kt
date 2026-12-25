@@ -149,6 +149,14 @@ data class Look(
     val ymQuality: String = "hq",
     /** 2.2: прокси для онлайн-функций («хост:порт» или socks5://хост:порт); пусто — напрямую. */
     val proxy: String = "",
+    /** 2.5: «Умный микс» — перемешивание и продолжение очереди подбирают близкий темп. */
+    val tempoMix: Boolean = false,
+    /** 2.5: подсказки — значки «?» у настроек, точки «новое», тур уже предлагали. */
+    val helpMarks: Boolean = true,
+    val newDots: Boolean = true,
+    val tourDone: Boolean = false,
+    /** Какие новинки уже видел; null — ещё не решили (первый запуск 2.5). */
+    val newSeen: Set<String>? = null,
 ) {
     val visibleBlocks: List<PlayerBlock>
         get() = blocks.filterNot { it.startsWith("-") }.mapNotNull { runCatching { PlayerBlock.valueOf(it) }.getOrNull() }
@@ -173,6 +181,7 @@ data class Look(
         put("pst", pstyle.toJson().also { o -> pstyle.pc.takeIf { it.isNotBlank() }?.let { runCatching { o.put("pc", JSONObject(it)) } } })
         put("gc", glassCard); put("fbg", flowBackground); put("mos", moreSources); put("lso", JSONArray(lyricsOff.toList())); put("lsa", lyricsAuto)
         put("ym", ymOn); put("ymq", ymQuality); put("pxy", proxy)
+        put("tmx", tempoMix); put("hlp", helpMarks); put("nwd", newDots); put("tour", tourDone); newSeen?.let { put("nws", JSONArray(it.toList())) }
         put("pp", JSONArray().apply { presets.forEach { put(it.toJson()) } })
     }.toString()
 
@@ -255,6 +264,11 @@ data class Look(
                     ymOn = o.optBoolean("ym"),
                     ymQuality = o.optString("ymq").ifBlank { "hq" },
                     proxy = o.optString("pxy"),
+                    tempoMix = o.optBoolean("tmx"),
+                    helpMarks = o.optBoolean("hlp", true),
+                    newDots = o.optBoolean("nwd", true),
+                    tourDone = o.optBoolean("tour"),
+                    newSeen = o.optJSONArray("nws")?.let { a -> (0 until a.length()).map { a.optString(it) }.toSet() },
                     presets = o.optJSONArray("pp")?.let { a -> (0 until a.length()).mapNotNull { i -> PlayerPreset.fromJson(a.optJSONObject(i)) } } ?: emptyList(),
                 )
             }.getOrDefault(Look())
@@ -544,17 +558,15 @@ class ThemeStore(context: Context) {
     val themes: StateFlow<List<CustomTheme>> = _themes
 
     suspend fun load() = withContext(Dispatchers.IO) {
-        _themes.value = runCatching {
-            val a = JSONArray(file.readText())
+        _themes.value = SafeFile.read(file) { text ->
+            val a = JSONArray(text)
             (0 until a.length()).map { CustomTheme.fromJson(a.getJSONObject(it)) }
-        }.getOrDefault(emptyList())
+        } ?: emptyList()
     }
 
     private suspend fun save() = withContext(Dispatchers.IO) {
         val a = JSONArray().apply { _themes.value.forEach { put(it.toJson()) } }
-        val tmp = File(file.parentFile, "themes.tmp")
-        tmp.writeText(a.toString())
-        tmp.renameTo(file)
+        SafeFile.write(file, a.toString())
     }
 
     suspend fun put(t: CustomTheme) {
@@ -582,16 +594,16 @@ class PlaylistLooks(private val context: Context) {
     fun coverFile(id: String) = File(File(context.filesDir, "plcovers").apply { mkdirs() }, "$id.jpg")
 
     suspend fun load() = withContext(Dispatchers.IO) {
-        _colors.value = runCatching {
-            val o = JSONObject(file.readText())
+        _colors.value = SafeFile.read(file) { text ->
+            val o = JSONObject(text)
             o.keys().asSequence().associateWith { o.getInt(it) }
-        }.getOrDefault(emptyMap())
+        } ?: emptyMap()
         _covers.value = File(context.filesDir, "plcovers").listFiles()?.associate { it.nameWithoutExtension to it.lastModified() } ?: emptyMap()
     }
 
     suspend fun setColor(id: String, color: Int?) = withContext(Dispatchers.IO) {
         _colors.value = if (color == null) _colors.value - id else _colors.value + (id to color)
-        file.writeText(JSONObject(_colors.value as Map<*, *>).toString())
+        SafeFile.write(file, JSONObject(_colors.value as Map<*, *>).toString())
     }
 
     fun coverChanged(id: String, present: Boolean) {

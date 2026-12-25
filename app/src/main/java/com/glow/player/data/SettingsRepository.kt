@@ -13,6 +13,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 
 enum class AppStyle(val title: String, val subtitle: String, val minimal: Boolean = false, val md3: Boolean = false, val night: Boolean = false) {
@@ -422,7 +423,7 @@ class SettingsRepository(private val context: Context) {
         val backupFolder = stringPreferencesKey("backup_folder")
     }
 
-    val settings: Flow<AppSettings> = context.dataStore.data.map { it.toSettings() }
+    val settings: Flow<AppSettings> = context.dataStore.data.map { it.toSettings() }.flowOn(kotlinx.coroutines.Dispatchers.Default)
 
     private inline fun <reified E : Enum<E>> enumOr(name: String?, default: E): E =
         name?.let { n -> enumValues<E>().firstOrNull { it.name == n } } ?: default

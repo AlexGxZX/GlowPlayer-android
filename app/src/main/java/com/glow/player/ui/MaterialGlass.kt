@@ -198,6 +198,7 @@ fun GlassIconButton(
     Box(
         modifier
             .size(size)
+            .tourSpot(spotOf(description))
             .pressable(bounded = false, onLongClick = { hint = true }, onClick = onClick)
             .liquidGlass(CircleShape),
         contentAlignment = Alignment.Center,
@@ -294,6 +295,8 @@ fun FloatingNavBar(selected: LibTab, onSelect: (LibTab) -> Unit, haze: HazeState
     val container: Modifier = when {
         nav == NavKind.DOCK -> Modifier
             .clip(RoundedCornerShape(22.dp))
+            // Подложка: иначе заголовки ленты просвечивают сквозь значки.
+            .background(t.surfaceStrong.copy(alpha = 0.96f))
             .background(Brush.horizontalGradient(listOf(ui.accent.copy(alpha = 0.30f), t.surfaceStrong)))
             .border(1.dp, ui.accent.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
         nav == NavKind.LINE -> Modifier
@@ -345,6 +348,7 @@ fun FloatingNavBar(selected: LibTab, onSelect: (LibTab) -> Unit, haze: HazeState
             .padding(horizontal = if (flush) 0.dp else 20.dp)
             .fillMaxWidth()
             .height(64.dp)
+            .tourSpot("tabs")
             .then(container)
             .padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -386,7 +390,7 @@ private fun navIcon(tab: LibTab): ImageVector = when (tab) {
     LibTab.FOLDERS -> Icons.Rounded.Folder
 }
 
-/** Короткие подписи вкладок для пиксельного шрифта. */
+/** Короткие подписи вкладок — когда полная не помещается. */
 private fun shortTab(label: String): String = when (label) {
     LibTab.PLAYLISTS.label -> "Списки"
     LibTab.ARTISTS.label -> "Артисты"
@@ -427,7 +431,7 @@ private fun NavItem(label: String, icon: ImageVector, on: Boolean, modifier: Mod
         modifier
             .fillMaxHeight()
             .padding(vertical = if (swiss) 0.dp else 6.dp)
-            .clip(if (swiss) androidx.compose.ui.graphics.RectangleShape else RoundedCornerShape(if (pixel) 10.dp else if (nav == NavKind.DOCK) 16.dp else 26.dp))
+            .clip(if (swiss) androidx.compose.ui.graphics.RectangleShape else RoundedCornerShape(if (pixel) 10.dp else if (nav == NavKind.DOCK) 16.dp else 18.dp))
             .background(pill)
             .drawBehind {
                 // Индикатор выбранной вкладки: градиентная черта (Holo) или точка (Premium, Immersive).
@@ -452,12 +456,15 @@ private fun NavItem(label: String, icon: ImageVector, on: Boolean, modifier: Mod
     ) {
         Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(22.dp))
         // В доке подпись только у выбранной вкладки.
-        if (on || nav != NavKind.DOCK) Text(
-            (if (pixel) shortTab(label) else label).let { if (swiss) it.uppercase() else it },
+        if (on || nav != NavKind.DOCK) FitText(
+            label.let { if (swiss) it.uppercase() else it },
+            Modifier.padding(horizontal = 1.dp),
             color = fg,
             fontSize = if (swiss) 9.sp else 10.sp,
             fontWeight = if (on || swiss) FontWeight.Bold else FontWeight.Medium,
-            maxLines = 1,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            short = shortTab(label).let { if (swiss) it.uppercase() else it },
+            min = 0.75f,
         )
     }
 }

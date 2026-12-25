@@ -114,7 +114,7 @@ private fun NightScreen(bottomClouds: Boolean = true, decor: @Composable () -> U
 @Composable
 private fun NIco(icon: ImageVector, desc: String, tint: Color, size: Dp = 26.dp, box: Dp = 48.dp, onClick: () -> Unit) {
     var hint by remember { mutableStateOf(false) }
-    Box(Modifier.size(box).pressable(bounded = false, onLongClick = { hint = true }, onClick = onClick), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(box).tourSpot(spotOf(desc)).pressable(bounded = false, onLongClick = { hint = true }, onClick = onClick), contentAlignment = Alignment.Center) {
         Icon(icon, contentDescription = desc, tint = tint, modifier = Modifier.size(size))
         HintBubble(desc, hint) { hint = false }
     }

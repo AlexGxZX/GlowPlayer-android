@@ -39,7 +39,7 @@ object Concerts {
     @Synchronized
     fun load(context: Context): List<Concert> {
         if (!loaded) {
-            _list.value = runCatching { parse(file(context).readText()) }.getOrDefault(emptyList())
+            _list.value = SafeFile.read(file(context), ::parse) ?: emptyList()
             loaded = true
         }
         return _list.value
@@ -107,7 +107,7 @@ object Concerts {
 
     private fun save(context: Context, list: List<Concert>) {
         _list.value = list
-        runCatching { file(context).writeText(encode(list)) }.onFailure { Diag.log("видео", "концерты: ${it.message}") }
+        runCatching { SafeFile.write(file(context), encode(list)) }.onFailure { Diag.log("видео", "концерты: ${it.message}") }
     }
 
     fun encode(list: List<Concert>): String = JSONArray().apply {

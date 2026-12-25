@@ -218,6 +218,8 @@ object EqProfile {
         listOf(
             s.eqEnabled.toString(), s.eqPreset.replace(";", ","), s.preampDb.toString(), s.eqBands.joinToString(","),
             s.parametric.toString(), com.glow.player.data.PeqFilter.encodeList(s.peqFilters).replace(";", "|"), s.peqName.replace(";", ","),
+            // 2.5: кроссфид нужен только наушникам, баланс у каждых свой.
+            s.balance.toString(), s.crossfeed.toString(),
         ).joinToString(";")
 
     fun apply(s: AppSettings, profile: String): AppSettings {
@@ -232,10 +234,60 @@ object EqProfile {
             parametric = p.getOrNull(4)?.toBooleanStrictOrNull() ?: s.parametric,
             peqFilters = p.getOrNull(5)?.let { com.glow.player.data.PeqFilter.decodeList(it.replace("|", ";")) } ?: s.peqFilters,
             peqName = p.getOrNull(6) ?: s.peqName,
+            balance = p.getOrNull(7)?.toFloatOrNull() ?: s.balance,
+            crossfeed = p.getOrNull(8)?.toIntOrNull() ?: s.crossfeed,
         )
     }
 
     fun sameEq(a: AppSettings, b: AppSettings) =
         a.eqEnabled == b.eqEnabled && a.eqBands == b.eqBands && a.eqPreset == b.eqPreset && a.preampDb == b.preampDb &&
-            a.parametric == b.parametric && a.peqFilters == b.peqFilters
+            a.parametric == b.parametric && a.peqFilters == b.peqFilters && a.balance == b.balance && a.crossfeed == b.crossfeed
+}
+
+/**
+ * 2.5: свой эквалайзер у каждых наушников. Профили лежат в [AppSettings.deviceProfiles] по ключу устройства,
+ * под [COMMON] — общий звук: он играет на всех устройствах, у которых своего нет.
+ * Поэтому колонка или чужие наушники не получают звук, настроенный под другие.
+ */
+object DeviceEq {
+    const val COMMON = "*"
+
+    /** Устройства со своим звуком. */
+    fun own(s: AppSettings): List<String> = if (s.deviceEq) s.deviceProfiles.keys.filter { it != COMMON }.sorted() else emptyList()
+
+    fun has(s: AppSettings, key: String?): Boolean = s.deviceEq && key != null && key in s.deviceProfiles
+
+    fun nameOf(key: String): String = key.substringAfter(':')
+
+    /** Включить свой звук для устройства: начинаем с того, что играет сейчас. */
+    fun enable(s: AppSettings, key: String): AppSettings {
+        val now = EqProfile.encode(s)
+        // Старые профили от выключенного режима не теряем: включил снова — вернулись.
+        val profiles = if (s.deviceEq) s.deviceProfiles else s.deviceProfiles - COMMON
+        val mine = profiles[key]
+        val next = s.copy(deviceEq = true, deviceProfiles = (if (COMMON in profiles) profiles else profiles + (COMMON to now)) + (key to (mine ?: now)))
+        return if (mine != null) EqProfile.apply(next, mine) else next
+    }
+
+    /** Вернуть устройству общий звук. */
+    fun disable(s: AppSettings, key: String, current: Boolean): AppSettings {
+        val left = s.deviceProfiles - key
+        val common = left[COMMON]
+        val next = s.copy(deviceProfiles = left, deviceEq = left.keys.any { it != COMMON })
+        return if (current && common != null) EqProfile.apply(next, common) else next
+    }
+
+    /** Человек поменял звук: запоминаем за тем, чьё это — за устройством или за общим. */
+    fun edited(old: AppSettings, new: AppSettings, key: String?): AppSettings {
+        if (!new.deviceEq || !old.deviceEq || key == null || EqProfile.sameEq(old, new)) return new
+        val to = if (key in new.deviceProfiles) key else COMMON
+        return new.copy(deviceProfiles = new.deviceProfiles + (to to EqProfile.encode(new)))
+    }
+
+    /** Подключилось устройство [key]: какой звук включить (null — оставить как есть). */
+    fun onConnect(s: AppSettings, key: String): AppSettings? {
+        if (!s.deviceEq) return null
+        val next = EqProfile.apply(s, s.deviceProfiles[key] ?: s.deviceProfiles[COMMON] ?: return null)
+        return next.takeIf { !EqProfile.sameEq(s, it) }
+    }
 }

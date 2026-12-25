@@ -75,6 +75,7 @@ fun HomeFeed(
     onOpenYandex: () -> Unit = {},
     onOpenVideos: () -> Unit = {},
     onOpenVideo: () -> Unit = {},
+    onOpenSmart: (com.glow.player.SmartKind) -> Unit = {},
 ) {
     val ui = LocalUi.current
     val t = ui.t
@@ -84,13 +85,13 @@ fun HomeFeed(
             val byId = tracks.associateBy { it.id }
             HomeData(
                 recent = Insights.recent(history, byId, 14),
-                treasures = Insights.treasures(history, byId, skips),
+                daily = vm.dailyPicks(),
                 mixes = TimeSlot.entries.associateWith { Insights.timeMix(history, byId, it) },
             )
         }
     }
     val recent = feed.recent
-    val treasures = feed.treasures
+    val daily = feed.daily
     val slot = remember { TimeSlot.now() }
     val mixes = feed.mixes
     val lastPlayed = recent.firstOrNull()
@@ -154,10 +155,19 @@ fun HomeFeed(
                         CoverRow(recent) { tr -> vm.startRadio(tr) }
                         Text("Нажми на обложку — включится радио по этому треку", color = t.muted, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
                     }
-                    HomeWidget.TREASURES -> if (treasures.isNotEmpty()) {
-                        HomeTitle("Забытые сокровища", action = "Слушать все") { vm.play(vm.smartOrder(treasures), 0) }
-                        Text("Слушал часто, не пропускал — а потом забыл", color = t.muted, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
-                        CoverRow(treasures) { tr -> vm.play(treasures, treasures.indexOf(tr).coerceAtLeast(0)) }
+                    // 2.5: вместо одного и того же списка — новая подборка каждый день.
+                    HomeWidget.TREASURES -> if (daily.size >= 5) {
+                        val list = remember(daily) { daily.map { it.track } }
+                        HomeTitle("Давно не слушал", action = "Слушать") { vm.play(list, 0) }
+                        Text(
+                            if (daily.any { it.days > 0 }) "Подборка на сегодня, завтра будет другая" else "Истории пока мало, поэтому здесь то, что ты ещё не включал",
+                            color = t.muted, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp),
+                        )
+                        CoverRow(list) { tr -> vm.play(list, list.indexOf(tr).coerceAtLeast(0)) }
+                        Text(
+                            "Весь список: ${list.size}", color = ui.accentText, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(top = 4.dp).clip(RoundedCornerShape(12.dp)).clickable { onOpenSmart(com.glow.player.SmartKind.DAILY) }.padding(horizontal = 4.dp, vertical = 10.dp),
+                        )
                     }
                     HomeWidget.MOOD -> {
                         HomeTitle("Настроение")
@@ -217,7 +227,7 @@ enum class HomeWidget(val title: String, val hint: String) {
     FLOW("Glow Flow", "Правила «Когда → Сделать»"),
     TODAY("Сегодня", "Сколько слушал за день"),
     PLAYLISTS("Плейлисты", "Включить одним нажатием"),
-    TREASURES("Забытые сокровища", "Любимое, которое давно не играло"),
+    TREASURES("Давно не слушал", "Новая подборка каждый день"),
     MOOD("Настроение", "Плитки настроений"),
     QUICK("Ещё", "Радио и профиль"),
     // 2.0 — новые виджеты (для тех, кто обновился, появляются скрытыми: включить в «Изменить главную»).
@@ -434,6 +444,7 @@ private fun ContinueCard(track: Track, playing: Boolean, live: Boolean, onClick:
                     color = t.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
+            Spacer(Modifier.width(12.dp))
             Box(
                 Modifier
                     .size(52.dp)
@@ -478,7 +489,7 @@ private fun MixTile(title: String, subtitle: String, covers: List<Track>, highli
             }
         }
         Text(title, color = t.text, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(start = 4.dp, top = 8.dp))
-        Text(subtitle, color = if (highlight) ui.accentText else t.muted, fontSize = 12.sp, modifier = Modifier.padding(start = 4.dp, bottom = 4.dp))
+        FitText(subtitle, color = if (highlight) ui.accentText else t.muted, fontSize = 12.sp, modifier = Modifier.padding(start = 4.dp, bottom = 4.dp))
     }
 }
 
@@ -522,7 +533,7 @@ private fun QuickTile(title: String, subtitle: String, modifier: Modifier, enabl
 
 private data class HomeData(
     val recent: List<Track> = emptyList(),
-    val treasures: List<Track> = emptyList(),
+    val daily: List<com.glow.player.data.DailyPicks.Pick> = emptyList(),
     val mixes: Map<TimeSlot, List<Track>> = emptyMap(),
 )
 

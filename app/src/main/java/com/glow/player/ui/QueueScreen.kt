@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -60,6 +61,7 @@ import kotlin.math.roundToInt
 
 private val RowHeight = 64.dp
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun QueueScreen(vm: MainViewModel, player: PlayerUi, autoContinue: Boolean, onBack: () -> Unit) {
     val ui = LocalUi.current
@@ -123,45 +125,50 @@ fun QueueScreen(vm: MainViewModel, player: PlayerUi, autoContinue: Boolean, onBa
                     Box(Modifier.size(40.dp, 5.dp).clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = 0.35f)))
                 }
             }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                if (mg) GlassIconButton(Icons.Rounded.KeyboardArrowDown, "Назад к плееру", onBack)
-                else RoundIconButton(Icons.Rounded.ArrowBack, "Назад к плееру", onBack, background = if (swiss) Color.Transparent else t.surface, glassy = glass)
-                Text(
-                    if (swiss) "ОЧЕРЕДЬ" else "Очередь",
-                    color = t.text,
-                    fontSize = if (swiss) 13.sp else 17.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f).padding(start = 12.dp),
-                )
-                if (hasPrevious) {
+            // 2.5: не помещаются в строку (широкий шрифт, есть прошлая очередь) — кнопки переходят на вторую, а не давят заголовок.
+            androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (mg) GlassIconButton(Icons.Rounded.KeyboardArrowDown, "Назад к плееру", onBack)
+                    else RoundIconButton(Icons.Rounded.ArrowBack, "Назад к плееру", onBack, background = if (swiss) Color.Transparent else t.surface, glassy = glass)
                     Text(
-                        if (swiss) "ПРОШЛАЯ" else "Прошлая очередь",
+                        if (swiss) "ОЧЕРЕДЬ" else "Очередь",
+                        color = t.text,
+                        fontSize = if (swiss) 13.sp else 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(start = 12.dp),
+                    )
+                }
+                Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (hasPrevious) {
+                        Text(
+                            if (swiss) "ПРОШЛАЯ" else "Прошлая очередь",
+                            color = ui.accentText,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clickable(role = Role.Button, onClick = vm::restorePreviousQueue)
+                                .padding(10.dp),
+                        )
+                    }
+                    Text(
+                        if (swiss) "В ПЛЕЙЛИСТ" else "В плейлист",
                         color = ui.accentText,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier
-                            .clickable(role = Role.Button, onClick = vm::restorePreviousQueue)
+                            .clickable(role = Role.Button) { vm.saveQueueAsPlaylist() }
                             .padding(10.dp),
                     )
+                    Text(
+                        if (swiss) "ОЧИСТИТЬ" else "Очистить",
+                        color = t.muted,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clickable(role = Role.Button, onClick = vm::clearUpNext)
+                            .padding(12.dp),
+                    )
                 }
-                Text(
-                    if (swiss) "В ПЛЕЙЛИСТ" else "В плейлист",
-                    color = ui.accentText,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier
-                        .clickable(role = Role.Button) { vm.saveQueueAsPlaylist() }
-                        .padding(10.dp),
-                )
-                Text(
-                    if (swiss) "ОЧИСТИТЬ" else "Очистить",
-                    color = t.muted,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .clickable(role = Role.Button, onClick = vm::clearUpNext)
-                        .padding(12.dp),
-                )
             }
 
             // Сейчас играет
@@ -319,7 +326,7 @@ fun QueueScreen(vm: MainViewModel, player: PlayerUi, autoContinue: Boolean, onBa
                     Text("Убрано «${r.track.title}»", color = t.text, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     Text(
                         "Вернуть", color = ui.accentText, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold,
-                        modifier = Modifier.clickable(role = Role.Button, onClick = vm::undoRemove).padding(start = 12.dp),
+                        modifier = Modifier.clickable(role = Role.Button, onClick = vm::undoRemove).tapHeight().padding(start = 12.dp),
                     )
                 }
             }
@@ -344,7 +351,7 @@ fun QueueScreen(vm: MainViewModel, player: PlayerUi, autoContinue: Boolean, onBa
                         color = ui.accentText,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
-                        modifier = Modifier.clickable(role = Role.Button, onClick = vm::restoreWholePlaylist).padding(10.dp),
+                        modifier = Modifier.clickable(role = Role.Button, onClick = vm::restoreWholePlaylist).tapHeight().padding(10.dp),
                     )
                 } else {
                     Column(Modifier.weight(1f)) {
@@ -356,7 +363,7 @@ fun QueueScreen(vm: MainViewModel, player: PlayerUi, autoContinue: Boolean, onBa
                         color = ui.accentText,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
-                        modifier = Modifier.clickable(role = Role.Button, onClick = vm::addMoreSimilar).padding(10.dp),
+                        modifier = Modifier.clickable(role = Role.Button, onClick = vm::addMoreSimilar).tapHeight().padding(10.dp),
                     )
                     GlowSwitch(autoContinue, { on -> vm.updateSettings { it.copy(autoContinue = on) } })
                 }

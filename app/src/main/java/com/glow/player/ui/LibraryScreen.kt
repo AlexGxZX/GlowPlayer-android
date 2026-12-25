@@ -36,6 +36,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.QueueMusic
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Pause
@@ -176,20 +180,26 @@ fun LibraryScreen(
     // Счётчики и оценки влияют на список только при сортировке по ним — иначе не пересортировываем после каждого прослушивания.
     val sortPlays = if (trackSort == TrackSort.PLAYS || trackSort == TrackSort.RATING) playCounts else null
     val sortRatings = if (trackSort == TrackSort.RATING) ratings else null
-    val list = remember(filtered, tab, favorites, onlyUnlisted, listedIds, trackSort, sortPlays, sortRatings) {
-        val base = if (tab == LibTab.FAVORITES) filtered.filter { it.id.toString() in favorites } else filtered
+    // 2.5: и лайк тоже — он нужен только в «Избранном». Большую медиатеку сортируем в фоне.
+    val favTab = tab == LibTab.FAVORITES
+    val big = filtered.size > 1500
+    val list = rememberHeavy(
+        "tracks", big && trackSort != TrackSort.ADDED, favTab, emptyList(),
+        filtered, if (favTab) favorites else null, if (onlyUnlisted) listedIds else null, trackSort, sortPlays, sortRatings,
+    ) {
+        val base = if (favTab) filtered.filter { it.id.toString() in favorites } else filtered
         val f = if (onlyUnlisted) base.filter { it.id !in listedIds } else base
         when (trackSort) {
             TrackSort.ADDED -> f
-            TrackSort.TITLE -> f.sortedBy { it.title.lowercase() }
-            TrackSort.ARTIST -> f.sortedWith(compareBy({ it.artist.lowercase() }, { it.album.lowercase() }, { it.trackNumber }))
-            TrackSort.ALBUM -> f.sortedWith(compareBy({ it.album.lowercase() }, { it.trackNumber }))
+            TrackSort.TITLE -> f.sortedByText { listOf(it.title) }
+            TrackSort.ARTIST -> f.sortedByText { listOf(it.artist, it.album) }
+            TrackSort.ALBUM -> f.sortedByText { listOf(it.album) }
             TrackSort.DURATION -> f.sortedByDescending { it.durationMs }
             TrackSort.PLAYS -> f.sortedByDescending { playCounts[it.id] ?: 0 }
             TrackSort.RATING -> f.sortedWith(compareByDescending<Track> { ratings[it.id] ?: 0 }.thenByDescending { playCounts[it.id] ?: 0 })
         }
     }
-    val groups = remember(filtered, tab) {
+    val groups = rememberHeavy("groups", big, tab, emptyList<Group>(), filtered, tab) {
         when (tab) {
             // 1.11: альбомы с одним названием в одной папке склеиваются (Android иногда дробит файлы без тегов).
             LibTab.ALBUMS -> albumGroups(filtered).map { v -> val k = v.first().albumId
@@ -226,6 +236,9 @@ fun LibraryScreen(
     val homeFeed = tab == LibTab.HOME && query.isBlank()
     val isTrackTab = tab == LibTab.TRACKS || tab == LibTab.FAVORITES || (tab == LibTab.HOME && !homeFeed)
     val selecting = selection?.active == true && isTrackTab
+    // 2.5: «Назад» сначала очищает поиск, потом возвращает на первую вкладку и только затем закрывает Glow.
+    BackHandler(enabled = tab != LibTab.HOME) { tab = LibTab.HOME }
+    BackHandler(enabled = query.isNotEmpty()) { query = "" }
     if (selection != null) {
         BackHandler(enabled = selection.active) { selection.clear() }
         LaunchedEffect(isTrackTab) { if (!isTrackTab) selection.clear() }
@@ -238,6 +251,15 @@ fun LibraryScreen(
     val nav = ui.bottomNav
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+    // Тур просит нужную вкладку и начало списка.
+    LaunchedEffect(Tour.tab) {
+        val want = Tour.tab ?: return@LaunchedEffect
+        query = ""
+        tab = want
+        // Сначала новый список должен появиться, иначе прокрутка достанется прежнему.
+        repeat(2) { androidx.compose.runtime.withFrameNanos { } }
+        listState.scrollToItem(0)
+    }
     // Стеклянная шапка появляется, когда крупный заголовок уехал за экран.
     val scrolled by remember { androidx.compose.runtime.derivedStateOf { listState.firstVisibleItemIndex > 0 } }
     // 1.14: при возврате на экран и смене трека — показать играющий трек (не в плитке).
@@ -276,7 +298,7 @@ fun LibraryScreen(
             }
             item(key = "search", contentType = "search") {
                 Spacer(Modifier.height(16.dp))
-                SearchField(query) { query = it }
+                Box(Modifier.tourSpot("search")) { SearchField(query) { query = it } }
                 // История поиска: запрос запоминается, когда пользователь остановился на нём.
                 val searchSt by vm.settings.collectAsStateWithLifecycle()
                 LaunchedEffect(query) {
@@ -301,18 +323,21 @@ fun LibraryScreen(
             // В Material Glass вкладки живут в плавающей стеклянной капсуле внизу.
             if (!nav) item(key = "tabs", contentType = "tabs") {
                 Spacer(Modifier.height(14.dp))
-                Tabs(tab) { tab = it }
+                Box(Modifier.tourSpot("tabs")) { Tabs(tab) { tab = it } }
             }
             if (isTrackTab) item(key = "filters", contentType = "filters") {
                 Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+                ) {
                     FilterChip(
                         label = if (onlyUnlisted) "Без плейлиста · ${list.size}" else "Без плейлиста",
                         on = onlyUnlisted,
                     ) { onlyUnlisted = !onlyUnlisted }
                     var sortOpen by remember { mutableStateOf(false) }
                     Box {
-                        FilterChip(label = "↕ Сортировка: " + trackSort.title.replaceFirstChar { it.lowercase() }, on = trackSort != TrackSort.ADDED) { sortOpen = true }
+                        FilterChip(label = "↕ " + I18n.tr(trackSort.title), on = trackSort != TrackSort.ADDED) { sortOpen = true }
                         androidx.compose.material3.DropdownMenu(expanded = sortOpen, onDismissRequest = { sortOpen = false }) {
                             TrackSort.entries.forEach { s2 ->
                                 androidx.compose.material3.DropdownMenuItem(
@@ -334,11 +359,14 @@ fun LibraryScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
+                    FitText(
                         if (isTrackTab) tracksWord(list.size) else "${groups.size}",
                         color = t.muted,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
+                        short = "${if (isTrackTab) list.size else groups.size}",
+                        // Счётчик уступает место кнопкам, а не наоборот.
+                        modifier = Modifier.weight(1f).padding(end = 8.dp),
                     )
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (isTrackTab && selection != null && !selecting) {
@@ -375,7 +403,7 @@ fun LibraryScreen(
                     HomeFeed(
                         vm = vm, player = player, tracks = tracks, history = history, skips = skips,
                         moodCounts = moodCounts, analyzed = analyzed, onOpenMood = onOpenMood,
-                        onOpenPlayer = onOpenPlayer, onOpenStats = onOpenStats, onOpenFlow = onOpenFlow, onOpenYandex = onOpenYandex, onOpenVideos = onOpenVideos, onOpenVideo = onOpenVideo,
+                        onOpenPlayer = onOpenPlayer, onOpenStats = onOpenStats, onOpenFlow = onOpenFlow, onOpenYandex = onOpenYandex, onOpenVideos = onOpenVideos, onOpenVideo = onOpenVideo, onOpenSmart = onOpenSmart,
                     )
                 }
                 // Плитка: по две крупные обложки в ряд.
@@ -389,7 +417,7 @@ fun LibraryScreen(
                         }
                     }
                 isTrackTab -> itemsIndexed(list, key = { _, tr -> tr.id }, contentType = { _, _ -> "track" }) { i, tr ->
-                    TrackRow(
+                    Box(Modifier.tourSpot(if (i == 0) "track" else null)) { TrackRow(
                         track = tr,
                         number = i + 1,
                         current = tr.id == currentId,
@@ -397,7 +425,7 @@ fun LibraryScreen(
                         onLongClick = { if (selecting) selection?.toggle(tr.id) else onTrackMenu(MenuTarget(tr)) },
                         density = density,
                         checked = if (selecting) selection?.ids?.contains(tr.id) == true else null,
-                    ) { if (selecting) selection?.toggle(tr.id) else vm.play(list, i) }
+                    ) { if (selecting) selection?.toggle(tr.id) else vm.play(list, i) } }
                 }
                 tab == LibTab.PLAYLISTS -> {
                     item(key = "mood-title", contentType = "title") { SectionTitle("По настроению") }
@@ -582,6 +610,8 @@ fun LibraryScreen(
             MenuItem(Icons.Rounded.PlayArrow, "Слушать") { vm.play(g.tracks, 0); groupMenu = null }
             MenuItem(Icons.Rounded.Shuffle, "Перемешать") { vm.play(g.tracks.shuffled(), 0); groupMenu = null }
             MenuItem(Icons.Rounded.SkipNext, "Играть следующими") { vm.playNext(g.tracks); groupMenu = null }
+            MenuItem(Icons.Rounded.QueueMusic, "В конец очереди") { vm.addToQueue(g.tracks); groupMenu = null }
+            MenuItem(Icons.Rounded.PlaylistAdd, "Добавить в плейлист") { groupMenu = null; onPickPlaylistFor(g.tracks) }
             val files = g.tracks.filter { !it.isCue }
             if (files.isNotEmpty()) {
                 MenuItem(Icons.Rounded.Delete, "Удалить с телефона", tracksWord(files.size), danger = true) { groupMenu = null; onDeleteTracks(files) }
@@ -621,20 +651,20 @@ private fun LibraryHeader(tab: LibTab, count: Int, onSettings: () -> Unit, onSta
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 0.5.sp,
                     modifier = Modifier
+                        .tourSpot("settings")
                         .clickable(role = Role.Button, onClick = onSettings)
                         .padding(vertical = 12.dp),
                 )
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(
-                    tab.label.uppercase(),
+                FitText(
+                    I18n.tr(tab.label).uppercase(),
                     color = t.text,
                     fontSize = if (tab.label.length > 7) 54.sp else 80.sp,
                     lineHeight = 76.sp,
                     fontWeight = FontWeight.Black,
                     letterSpacing = (-3).sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Clip,
+                    min = 0.4f,
                     modifier = Modifier.weight(1f),
                 )
                 Text("$count", color = ui.accent, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-1).sp)
@@ -698,7 +728,9 @@ private fun LibraryHeader(tab: LibTab, count: Int, onSettings: () -> Unit, onSta
 }
 
 @Composable
-private fun SearchField(value: String, onChange: (String) -> Unit) {
+internal fun SearchField(value: String, placeholder: String = "Трек, исполнитель, альбом", onChange: (String) -> Unit) {
+    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+    val noRipple = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     val ui = LocalUi.current
     val t = ui.t
     val swiss = ui.style == AppStyle.SWISS
@@ -715,7 +747,9 @@ private fun SearchField(value: String, onChange: (String) -> Unit) {
                 .fillMaxWidth()
                 .height(48.dp)
                 .then(container)
-                .padding(horizontal = if (swiss) 0.dp else 16.dp),
+                // Нажимается вся строка, а не только узкая полоска с текстом.
+                .clickable(noRipple, indication = null) { runCatching { focus.requestFocus() } }
+                .padding(start = if (swiss) 0.dp else 16.dp, end = if (swiss || value.isNotEmpty()) 0.dp else 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (swiss) {
@@ -726,7 +760,7 @@ private fun SearchField(value: String, onChange: (String) -> Unit) {
             Spacer(Modifier.width(10.dp))
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                 if (value.isEmpty()) {
-                    Text("Трек, исполнитель, альбом", color = t.muted, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(placeholder, color = t.muted, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 BasicTextField(
                     value = value,
@@ -734,9 +768,10 @@ private fun SearchField(value: String, onChange: (String) -> Unit) {
                     singleLine = true,
                     textStyle = TextStyle(color = t.text, fontSize = 15.sp, fontWeight = FontWeight.Medium),
                     cursorBrush = SolidColor(ui.accent),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
                 )
             }
+            if (value.isNotEmpty()) RoundIconButton(Icons.Rounded.Close, "Очистить", { onChange("") }, tint = t.muted, iconSize = 20.dp, size = 48.dp)
         }
         if (swiss) Box(Modifier.fillMaxWidth().height(1.dp).background(t.line))
     }
@@ -986,6 +1021,7 @@ fun MiniPlayer(
             Modifier
                 .fillMaxWidth()
                 .height(64.dp)
+                .tourSpot("mini")
                 .background(ui.accent)
                 .clickable(onClick = onOpen)
                 .padding(horizontal = 20.dp),
@@ -1057,6 +1093,7 @@ fun MiniPlayer(
             Modifier
                 .fillMaxWidth()
                 .height(66.dp)
+                .tourSpot("mini")
                 .then(container)
                 .clickable(onClick = onOpen),
         ) {
@@ -1275,7 +1312,7 @@ internal fun MoodGrid(counts: Map<Mood, Int>, onOpen: (Mood) -> Unit) {
                             .padding(14.dp),
                         verticalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Text(
+                        FitText(
                             if (ui.style == AppStyle.SWISS) m.title.uppercase() else m.title,
                             color = if (t.isLight) Color(0xFF16161A) else Color.White,
                             // Пиксельный: один размер на всех плитках, чтобы самое длинное слово вошло целиком.
@@ -1336,4 +1373,16 @@ private fun TrackTile(track: Track, current: Boolean, playing: Boolean, modifier
         Text(track.title, color = if (current) ui.accentText else t.text, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, pixelLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
         Text(track.artist, color = t.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
+}
+
+/** Сортировка без учёта регистра: строчные варианты считаем один раз на трек, а не в каждом сравнении. При равенстве — по номеру трека. */
+private fun List<Track>.sortedByText(keys: (Track) -> List<String>): List<Track> {
+    val rows = map { t -> keys(t).map { it.lowercase() } to t }
+    return rows.sortedWith { (ka, a), (kb, b) ->
+        for (i in ka.indices) {
+            val c = ka[i].compareTo(kb[i])
+            if (c != 0) return@sortedWith c
+        }
+        a.trackNumber.compareTo(b.trackNumber)
+    }.map { it.second }
 }

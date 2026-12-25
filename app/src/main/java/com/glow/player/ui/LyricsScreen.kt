@@ -512,7 +512,7 @@ private fun LyricsSyncer(
         Text(
             "Отмена",
             color = t.muted, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.clickable(role = Role.Button, onClick = onCancel).padding(vertical = 8.dp),
+            modifier = Modifier.clickable(role = Role.Button, onClick = onCancel).tapHeight().padding(vertical = 8.dp),
         )
     }
 }

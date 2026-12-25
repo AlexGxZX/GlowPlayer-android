@@ -4,6 +4,7 @@ import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -24,18 +25,18 @@ class PositionStore(context: Context) {
     val bookmarks: StateFlow<Map<Long, List<Long>>> = _bookmarks
 
     suspend fun load() = withContext(Dispatchers.IO) {
-        _resume.value = runCatching {
-            val o = JSONObject(resumeFile.readText())
+        _resume.value = SafeFile.read(resumeFile) { text ->
+            val o = JSONObject(text)
             o.keys().asSequence().mapNotNull { k -> k.toLongOrNull()?.let { it to o.getLong(k) } }.toMap()
-        }.getOrDefault(emptyMap())
-        _bookmarks.value = runCatching {
-            val o = JSONObject(bookmarksFile.readText())
+        } ?: emptyMap()
+        _bookmarks.value = SafeFile.read(bookmarksFile) { text ->
+            val o = JSONObject(text)
             o.keys().asSequence().mapNotNull { k ->
                 val id = k.toLongOrNull() ?: return@mapNotNull null
                 val a = o.getJSONArray(k)
                 id to (0 until a.length()).map { a.getLong(it) }
             }.toMap()
-        }.getOrDefault(emptyMap())
+        } ?: emptyMap()
     }
 
     fun setResume(trackId: Long, ms: Long?) {
@@ -49,7 +50,7 @@ class PositionStore(context: Context) {
     suspend fun flushResume() = withContext(Dispatchers.IO) {
         val o = JSONObject()
         _resume.value.forEach { (k, v) -> o.put(k.toString(), v) }
-        runCatching { resumeFile.writeText(o.toString()) }
+        runCatching { SafeFile.write(resumeFile, o.toString()) }
     }
 
     suspend fun addBookmark(trackId: Long, ms: Long) {
@@ -67,7 +68,7 @@ class PositionStore(context: Context) {
     private suspend fun saveBookmarks() = withContext(Dispatchers.IO) {
         val o = JSONObject()
         _bookmarks.value.forEach { (k, v) -> o.put(k.toString(), JSONArray(v)) }
-        runCatching { bookmarksFile.writeText(o.toString()) }
+        runCatching { SafeFile.write(bookmarksFile, o.toString()) }
     }
 }
 
@@ -79,19 +80,19 @@ class AppearanceProfiles(context: Context) {
     private var data = JSONObject()
 
     suspend fun load() = withContext(Dispatchers.IO) {
-        data = runCatching { JSONObject(file.readText()) }.getOrDefault(JSONObject())
+        data = SafeFile.read(file) { JSONObject(it) } ?: JSONObject()
         _names.value = data.keys().asSequence().toList()
     }
 
     suspend fun save(name: String, s: AppSettings) = withContext(Dispatchers.IO) {
         data.put(name, encode(s))
-        file.writeText(data.toString())
+        SafeFile.write(file, data.toString())
         _names.value = data.keys().asSequence().toList()
     }
 
     suspend fun delete(name: String) = withContext(Dispatchers.IO) {
         data.remove(name)
-        file.writeText(data.toString())
+        SafeFile.write(file, data.toString())
         _names.value = data.keys().asSequence().toList()
     }
 
@@ -155,34 +156,39 @@ class RatingStore(context: Context) {
     val ratings: StateFlow<Map<Long, Int>> = _ratings
 
     suspend fun load() = withContext(Dispatchers.IO) {
-        _ratings.value = runCatching {
-            val o = JSONObject(file.readText())
+        _ratings.value = SafeFile.read(file) { text ->
+            val o = JSONObject(text)
             o.keys().asSequence().mapNotNull { k -> k.toLongOrNull()?.let { it to o.getInt(k) } }.toMap()
-        }.getOrDefault(emptyMap())
+        } ?: emptyMap()
+        saver.ready.complete(Unit)
     }
 
+    /** Ждём, пока прочитается сохранённое: оценка раньше этого затёрла бы остальные. */
+    suspend fun ready() = saver.ready.await()
+
     suspend fun set(trackId: Long, stars: Int) {
-        _ratings.value = if (stars <= 0) _ratings.value - trackId else _ratings.value + (trackId to stars.coerceIn(1, 5))
-        save()
+        ready()
+        _ratings.update { if (stars <= 0) it - trackId else it + (trackId to stars.coerceIn(1, 5)) }
+        saver.request()
     }
 
     /** Перенос оценки на новый файл (безопасное обновление библиотеки). */
     suspend fun remap(old: Long, new: Long) {
+        ready()
         val v = _ratings.value[old] ?: return
-        _ratings.value = (_ratings.value - old) + (new to v)
-        save()
+        _ratings.update { (it - old) + (new to v) }
+        saver.request()
     }
 
     suspend fun remove(id: Long) {
+        ready()
         if (id !in _ratings.value) return
-        _ratings.value = _ratings.value - id
-        save()
+        _ratings.update { it - id }
+        saver.request()
     }
 
-    private suspend fun save() = withContext(Dispatchers.IO) {
-        val o = JSONObject()
-        _ratings.value.forEach { (k, v) -> o.put(k.toString(), v) }
-        runCatching { file.writeText(o.toString()) }
+    private val saver = Saver(file) {
+        JSONObject().apply { _ratings.value.forEach { (k, v) -> put(k.toString(), v) } }.toString()
     }
 }
 
@@ -201,18 +207,18 @@ class KnownTracks(context: Context) {
         private set
 
     suspend fun load() = withContext(Dispatchers.IO) {
-        map = runCatching {
-            val o = JSONObject(file.readText())
+        map = SafeFile.read(file) { text ->
+            val o = JSONObject(text)
             o.keys().asSequence().mapNotNull { k ->
                 val id = k.toLongOrNull() ?: return@mapNotNull null
                 val e = o.getJSONObject(k)
                 id to KnownTrack(id, e.optString("t"), e.optString("a"), e.optString("al"), e.optLong("d"), e.optString("f"))
             }.toMap()
-        }.getOrDefault(emptyMap())
-        ignored = runCatching {
-            val a = JSONArray(ignoredFile.readText())
+        } ?: emptyMap()
+        ignored = SafeFile.read(ignoredFile) { text ->
+            val a = JSONArray(text)
             (0 until a.length()).map { a.getLong(it) }.toSet()
-        }.getOrDefault(emptySet())
+        } ?: emptySet()
     }
 
     operator fun get(id: Long) = map[id]
@@ -226,12 +232,12 @@ class KnownTracks(context: Context) {
         next.values.forEach { k ->
             o.put(k.id.toString(), JSONObject().apply { put("t", k.title); put("a", k.artist); put("al", k.album); put("d", k.durationMs); put("f", k.fileName) })
         }
-        runCatching { file.writeText(o.toString()) }
+        runCatching { SafeFile.write(file, o.toString()) }
     }
 
     suspend fun ignore(id: Long) = withContext(Dispatchers.IO) {
         ignored = ignored + id
-        runCatching { ignoredFile.writeText(JSONArray(ignored.toList()).toString()) }
+        runCatching { SafeFile.write(ignoredFile, JSONArray(ignored.toList()).toString()) }
     }
 
     suspend fun drop(id: Long) = withContext(Dispatchers.IO) {

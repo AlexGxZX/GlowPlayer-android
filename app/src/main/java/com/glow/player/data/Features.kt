@@ -347,10 +347,37 @@ object FeatureExtractor {
                 }
             }
             if (bestLag == 0) return 0f
-            var bpm = 60f / (bestLag * hopSec)
+            var bpm = 60f / (refine(x, bestLag) * hopSec)
             while (bpm < 70f) bpm *= 2f
             while (bpm > 180f) bpm /= 2f
             return bpm
+        }
+
+        /**
+         * 2.5: шаг огибающей — 23 мс, поэтому один сдвиг давал ошибку до 4 % (120 читалось как 117 или 123).
+         * Ищем тот же пик на 2, 4 и 8 периодах: ошибка делится на их число.
+         */
+        private fun refine(x: FloatArray, lag: Int): Float {
+            var est = lag.toFloat()
+            for (m in intArrayOf(2, 4, 8)) {
+                val center = est * m
+                val span = maxOf(1, m / 2)
+                val from = (center - span).toInt()
+                val to = (center + span).toInt() + 1
+                // Нужен запас: на коротком хвосте автокорреляция случайна.
+                if (to >= x.size / 2) break
+                var at = 0
+                var best = 0f
+                for (l in from..to) {
+                    var s = 0f
+                    for (i in l until x.size) s += x[i] * x[i - l]
+                    s /= (x.size - l)
+                    if (s > best) { best = s; at = l }
+                }
+                if (at == 0) break
+                est = at.toFloat() / m
+            }
+            return est
         }
 
         private fun fft(re: FloatArray, im: FloatArray) {

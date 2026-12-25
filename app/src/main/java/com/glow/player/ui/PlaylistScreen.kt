@@ -298,12 +298,13 @@ fun BigButton(
             .height(52.dp)
             .clip(shape)
             .background(bg)
-            .clickable(role = Role.Button, onClick = onClick),
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 14.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(22.dp))
         Spacer(Modifier.width(8.dp))
-        Text(if (ui.style == AppStyle.SWISS) text.uppercase() else text, color = fg, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+        FitText(if (ui.style == AppStyle.SWISS) text.uppercase() else text, color = fg, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
     }
 }

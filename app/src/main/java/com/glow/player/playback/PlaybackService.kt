@@ -165,7 +165,7 @@ class PlaybackService : MediaLibraryService() {
                 val fresh = events.contains(Player.EVENT_TIMELINE_CHANGED) && GlowShuffleOrder.fresh
                 if (turnedOn || fresh) {
                     GlowShuffleOrder.fresh = false
-                    if (p.mediaItemCount > 1) player.setShuffleOrder(GlowShuffleOrder.startingWith(p.mediaItemCount, p.currentMediaItemIndex))
+                    if (p.mediaItemCount > 1) player.setShuffleOrder(freshOrder(p))
                 }
                 if (events.containsAny(
                         Player.EVENT_TIMELINE_CHANGED,
@@ -503,7 +503,7 @@ class PlaybackService : MediaLibraryService() {
         val cur = outs.firstOrNull { it.id == pref } ?: outs.maxByOrNull { rank(it.kind) }
         val prevKey = AudioRoute.current.value?.key
         AudioRoute.current.value = cur
-        if (cur != null && cur.key != prevKey) applyDeviceProfile(cur)
+        if (cur != null && cur.key != prevKey) applyDeviceProfile(cur, announce = prevKey != null)
         applyBitPerfect()
     }
 
@@ -550,12 +550,17 @@ class PlaybackService : MediaLibraryService() {
         AudioFx.bitPerfectInfo.value = if (ok) "${usb.productName}: ${pick.format.sampleRate} Гц" + if (pick.format.sampleRate != rate) " (трек $rate Гц — с пересчётом)" else "" else "Android не включил bit-perfect"
     }
 
-    private fun applyDeviceProfile(device: OutputDevice) {
+    /** 2.5: у наушников свой звук — включаем его; у остальных устройств играет общий. */
+    private fun applyDeviceProfile(device: OutputDevice, announce: Boolean) {
         scope.launch {
-            val st = latest ?: settingsRepo.settings.first()
-            if (!st.deviceEq) return@launch
-            val profile = st.deviceProfiles[device.key] ?: return@launch
-            settingsRepo.update { EqProfile.apply(it, profile) }
+            var own = false
+            settingsRepo.update { st ->
+                // Пока ждали записи, могли переключиться ещё раз.
+                if (AudioRoute.current.value?.key != device.key) return@update st
+                own = DeviceEq.has(st, device.key)
+                DeviceEq.onConnect(st, device.key) ?: st
+            }
+            if (own && announce) PlaybackMessages.flow.tryEmit("Включён эквалайзер для «${device.name}»")
         }
     }
 
@@ -595,6 +600,20 @@ class PlaybackService : MediaLibraryService() {
             (20f * kotlin.math.log10(median / f.energy)).coerceIn(-8f, 6f)
         }
         measureR128(player)
+    }
+
+    /** Порядок для включённого перемешивания: случайный или, с «Умным миксом», по темпу. Играющий трек — первый. */
+    private fun freshOrder(p: Player): GlowShuffleOrder {
+        val n = p.mediaItemCount
+        val feats = FeatureStore.features.value
+        if (latest?.look?.tempoMix != true || feats.isEmpty()) return GlowShuffleOrder.startingWith(n, p.currentMediaItemIndex)
+        return GlowShuffleOrder.of(
+            com.glow.player.data.SmartMix.order(n, p.currentMediaItemIndex, { i ->
+                val m = p.getMediaItemAt(i)
+                val f = m.mediaId.toLongOrNull()?.let(feats::get)
+                com.glow.player.data.SmartMix.Song(f?.bpm ?: 0f, f?.energy ?: 0f, m.mediaMetadata.artist?.toString().orEmpty())
+            }),
+        )
     }
 
     private var r128Job: kotlinx.coroutines.Job? = null

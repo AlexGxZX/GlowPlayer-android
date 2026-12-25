@@ -68,6 +68,8 @@ fun EqualizerScreen(
     onBack: () -> Unit,
     onImportAutoEq: () -> Unit = {},
     onOpenAutoEqSite: () -> Unit = {},
+    /** 2.5: на чём сейчас играет музыка — у этих наушников может быть свой звук. */
+    device: com.glow.player.playback.OutputDevice? = null,
 ) {
     val ui = LocalUi.current
     val t = ui.t
@@ -114,6 +116,9 @@ fun EqualizerScreen(
                     onChange { it.copy(eqEnabled = on) }
                 })
             }
+
+            Spacer(Modifier.height(14.dp))
+            DeviceEqCard(settings, device, onChange)
 
             // Режим: 10 полос или параметрический (в том числе профили AutoEQ).
             Spacer(Modifier.height(14.dp))
@@ -261,7 +266,7 @@ fun EqualizerScreen(
             Column(card()) {
                 Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("ReplayGain", color = t.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        RowTitle("ReplayGain")
                         Text("Выравнивает громкость треков по тегу в файле", color = t.muted, fontSize = 12.sp)
                     }
                     GlowSwitch(settings.replayGain, { on -> onChange { it.copy(replayGain = on) } })
@@ -285,7 +290,7 @@ fun EqualizerScreen(
                     onChange { it.copy(trimSilence = on) }
                 }
                 Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 14.dp)) {
-                    Text("Кроссфид для наушников", color = t.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    RowTitle("Кроссфид для наушников")
                     Text("Звук выходит из головы и звучит как из колонок", color = t.muted, fontSize = 12.sp)
                     Spacer(Modifier.height(10.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -434,7 +439,7 @@ private fun FxRow(title: String, subtitle: String, checked: Boolean, onToggle: (
     val t = LocalUi.current.t
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(title, color = t.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            RowTitle(title)
             Text(subtitle, color = t.muted, fontSize = 12.sp)
         }
         GlowSwitch(checked, onToggle)

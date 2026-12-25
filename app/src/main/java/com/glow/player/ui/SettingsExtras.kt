@@ -70,6 +70,8 @@ class ExtraActions(
     val hasBackground: Boolean = false,
     val onPickBackground: () -> Unit = {},
     val onClearBackground: () -> Unit = {},
+    val onOpenEq: () -> Unit = {},
+    val onTour: () -> Unit = {},
 )
 
 @Composable
@@ -77,6 +79,7 @@ fun ExtraSettings(settings: AppSettings, onChange: ((AppSettings) -> AppSettings
     val ui = LocalUi.current
     val t = ui.t
 
+    TipsSettings(settings, onChange, a.onTour)
     if (showSection("Медиатека")) {
         SectionLabel("Медиатека")
         Card {
@@ -124,12 +127,13 @@ fun ExtraSettings(settings: AppSettings, onChange: ((AppSettings) -> AppSettings
     if (showSection("Устройства и громкость")) {
         SectionLabel("Устройства и громкость")
         Card {
-            SwitchRow(
-                "Эквалайзер для каждого устройства",
-                "У каждых наушников свои настройки — переключаются сами" +
-                    (a.currentOutput?.let { "\nСейчас: ${it.name}" } ?: ""),
-                settings.deviceEq,
-            ) { on -> onChange { it.copy(deviceEq = on) } }
+            val own = com.glow.player.playback.DeviceEq.own(settings)
+            LinkRow(
+                "Эквалайзер для каждых наушников",
+                if (own.isEmpty()) "Сейчас звук один на все устройства. Свой включается на экране эквалайзера"
+                else "Свой звук: «" + own.joinToString(", ") { com.glow.player.playback.DeviceEq.nameOf(it) } + "»",
+                a.onOpenEq,
+            )
             Divider()
             SwitchRow(
                 "Выравнивать громкость",
@@ -414,10 +418,11 @@ internal fun LinkRow(title: String, subtitle: String?, onClick: () -> Unit) {
         Modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
+            .settingsSpot(title)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
-        Text(title, color = t.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+        RowTitle(title)
         if (subtitle != null) Text(subtitle, color = t.muted, fontSize = 12.sp)
     }
 }

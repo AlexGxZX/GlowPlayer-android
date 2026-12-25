@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -339,6 +341,9 @@ fun GrainOverlay(modifier: Modifier = Modifier.fillMaxSize()) {
     )
 }
 
+/** Кнопка из одного текста не ниже [min]: пиксельный шрифт низкий, и без этого она ужимается вслед за ним. */
+fun Modifier.tapHeight(min: androidx.compose.ui.unit.Dp = 44.dp): Modifier = heightIn(min = min).wrapContentHeight()
+
 /** Нажатие: кнопка чуть сжимается, по желанию — лёгкая вибрация. [onLongClick] — например, показать подсказку. */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
@@ -462,10 +467,12 @@ fun RoundIconButton(
     val styled = if (glassy) Modifier.glass(shape, 0.12f) else Modifier.clip(shape).background(background)
     var hint by remember { mutableStateOf(false) }
     Box(
-        modifier.size(size).pressable(bounded = false, onLongClick = { hint = true }, onClick = onClick).then(styled),
+        modifier.size(size).tourSpot(spotOf(description))
+            .pressable(bounded = false, onLongClick = { hint = true }, onClick = onClick).then(styled),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(iconSize))
+        if (description == "Настройки" && hasNew()) NewDot(Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 8.dp))
         HintBubble(description, hint) { hint = false }
     }
 }

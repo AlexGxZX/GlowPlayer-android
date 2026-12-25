@@ -180,6 +180,7 @@ private fun TonalIcon(icon: ImageVector, desc: String, size: Dp = 48.dp, iconSiz
     Box(
         Modifier
             .size(size)
+            .tourSpot(spotOf(desc))
             .pressable(bounded = false, onLongClick = { hint = true }, onClick = onClick)
             .clip(CircleShape)
             .background(if (active) lerp(t.surfaceStrong, ui.accent, 0.35f) else t.surface),

@@ -274,6 +274,7 @@ internal fun Modifier.coverGestures(liked: Boolean, onLike: () -> Unit, onSwipeU
     val threshold = with(LocalDensity.current) { 90.dp.toPx() }
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     return this
+        .tourSpot("cover")
         .pointerInput(Unit) {
             detectTapGestures(onDoubleTap = {
                 if (!isLiked) like()
@@ -614,7 +615,7 @@ private fun AuraPlayer(
                             )
                         }
                     }
-                    StarRow(vm, track, Modifier.padding(top = 6.dp))
+                    StarRow(vm, track)
                 }
                 if (lay.showFavorite && !tr.credits) {
                     Box(Modifier.extra()) {
@@ -864,7 +865,8 @@ private fun SwissPlayer(
 
         Spacer(Modifier.height(20.dp))
         val title = (track?.title ?: "—").uppercase()
-        Text(
+        // Длинное слово не рвётся по буквам, а уменьшается (2.5).
+        FitText(
             title,
             color = t.text,
             fontSize = when {
@@ -880,7 +882,7 @@ private fun SwissPlayer(
             fontWeight = FontWeight.Black,
             letterSpacing = (-2).sp,
             maxLines = 3,
-            overflow = TextOverflow.Ellipsis,
+            min = 0.4f,
         )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text(track?.artist ?: "", color = t.text, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.weight(1f))
@@ -926,7 +928,7 @@ private fun SwissLabel(text: String, color: Color, onClick: (() -> Unit)? = null
         fontSize = 12.sp,
         fontWeight = FontWeight.Bold,
         letterSpacing = 0.5.sp,
-        modifier = if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick).padding(vertical = 12.dp) else Modifier,
+        modifier = if (onClick != null) Modifier.tourSpot(if (text.startsWith("ЕЩЁ")) "more" else null).clickable(role = Role.Button, onClick = onClick).tapHeight(48.dp).padding(vertical = 12.dp) else Modifier,
     )
 }
 

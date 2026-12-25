@@ -102,8 +102,8 @@ class SmartStore(context: Context) {
     val lists: StateFlow<List<CustomSmart>> = _lists
 
     suspend fun load() = withContext(Dispatchers.IO) {
-        _lists.value = runCatching {
-            val arr = JSONArray(file.readText())
+        _lists.value = SafeFile.read(file) { text ->
+            val arr = JSONArray(text)
             (0 until arr.length()).map { i ->
                 val o = arr.getJSONObject(i)
                 val ra = o.optJSONArray("rules") ?: JSONArray()
@@ -118,7 +118,7 @@ class SmartStore(context: Context) {
                     limit = o.optInt("limit"),
                 )
             }
-        }.getOrDefault(emptyList())
+        } ?: emptyList()
     }
 
     private suspend fun save() = withContext(Dispatchers.IO) {
@@ -129,9 +129,7 @@ class SmartStore(context: Context) {
                     .put("rules", JSONArray().apply { s.rules.forEach { put(JSONObject().put("f", it.field.name).put("o", it.op.name).put("v", it.value)) } }),
             )
         }
-        val tmp = File(file.parentFile, file.name + ".tmp")
-        tmp.writeText(arr.toString())
-        tmp.renameTo(file)
+        SafeFile.write(file, arr.toString())
     }
 
     suspend fun put(s: CustomSmart) {

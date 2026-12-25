@@ -211,6 +211,23 @@ fun TrackMenu(
         }
         // Оценка 1–5 звёзд прямо в меню трека.
         Stars(ratings[track.id] ?: 0, { actions.rate(track, it) }, Modifier.padding(horizontal = 12.dp))
+        // 2.5: из плеера в меню идут чаще всего за этим — плитки сразу под рукой, а не после трёх экранов прокрутки.
+        if (shown.fromPlayer && !choosingPlaylist && !choosingSound) {
+            val ym = com.glow.player.data.Yandex.isYm(track)
+            MenuTiles(
+                listOfNotNull(
+                    MenuTile(Icons.Rounded.Bedtime, "Таймер сна", actions.openSleepTimer),
+                    MenuTile(Icons.Rounded.GraphicEq, "Эквалайзер", actions.openEqualizer),
+                    MenuTile(Icons.Rounded.SpeakerGroup, "Выход звука", actions.openOutput),
+                    MenuTile(Icons.Rounded.FormatQuote, "Текст", actions.openLyrics),
+                    if (ym) null else MenuTile(Icons.Rounded.Speed, "Скорость", actions.openSpeed),
+                    if (ym) null else MenuTile(Icons.Rounded.Repeat, "Отрезок A–B", actions.markAB),
+                    if (ym) null else MenuTile(Icons.Rounded.Bookmarks, "Закладки", actions.openBookmarks),
+                    MenuTile(Icons.Rounded.AutoAwesome, "Визуализатор", actions.openVisualizer),
+                ),
+                onDismiss,
+            )
+        }
         Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp).background(t.line))
 
         if (choosingPlaylist) {
@@ -243,13 +260,6 @@ fun TrackMenu(
                 actions.toggleFavorite(track); onDismiss()
             }
             MenuItem(Icons.Rounded.Radio, "Волна по треку", "Яндекс Музыка подберёт похожее") { onDismiss(); actions.startRadio(track) }
-            if (shown.fromPlayer) {
-                MenuItem(Icons.Rounded.FormatQuote, "Текст песни") { onDismiss(); actions.openLyrics() }
-                MenuItem(Icons.Rounded.AutoAwesome, "Визуализатор") { onDismiss(); actions.openVisualizer() }
-                MenuItem(Icons.Rounded.GraphicEq, "Эквалайзер и звук") { onDismiss(); actions.openEqualizer() }
-                MenuItem(Icons.Rounded.Bedtime, "Таймер сна") { onDismiss(); actions.openSleepTimer() }
-                MenuItem(Icons.Rounded.SpeakerGroup, "Выход звука") { onDismiss(); actions.openOutput() }
-            }
             return@BottomPanel
         }
         if (!shown.fromPlayer) {
@@ -294,18 +304,64 @@ fun TrackMenu(
         MenuItem(Icons.Rounded.MusicNote, "Поставить на звонок…", "Звонок, уведомления или будильник") { choosingSound = true }
         MenuItem(Icons.Rounded.Radio, "Радио по треку") { onDismiss(); actions.startRadio(track) }
         MenuItem(Icons.Rounded.Info, "Информация о файле") { onDismiss(); actions.showInfo(track) }
-        if (!track.isCue) MenuItem(Icons.Rounded.Delete, "Удалить с телефона", "Файл удалится насовсем", danger = true) { onDismiss(); actions.deleteTracks(listOf(track)) }
         MenuItem(Icons.Rounded.Edit, "Изменить название, исполнителя…") { onDismiss(); actions.editInfo(track) }
         if (!track.isCue) MenuItem(Icons.Rounded.ContentCut, "Аудиоредактор", "Обрезать, вырезать, затухания · сохранит копию") { onDismiss(); actions.openEditor(track) }
-        if (shown.fromPlayer) {
-            MenuItem(Icons.Rounded.FormatQuote, "Текст песни") { onDismiss(); actions.openLyrics() }
-            MenuItem(Icons.Rounded.AutoAwesome, "Визуализатор") { onDismiss(); actions.openVisualizer() }
-            MenuItem(Icons.Rounded.GraphicEq, "Эквалайзер и звук") { onDismiss(); actions.openEqualizer() }
-            MenuItem(Icons.Rounded.Bedtime, "Таймер сна") { onDismiss(); actions.openSleepTimer() }
-            MenuItem(Icons.Rounded.Speed, "Скорость и тон", "Для подкастов и аудиокниг") { onDismiss(); actions.openSpeed() }
-            MenuItem(Icons.Rounded.Repeat, "Повтор отрезка A–B", "Нажми в начале и в конце отрезка") { onDismiss(); actions.markAB() }
-            MenuItem(Icons.Rounded.Bookmarks, "Закладки") { onDismiss(); actions.openBookmarks() }
-            MenuItem(Icons.Rounded.SpeakerGroup, "Выход звука") { onDismiss(); actions.openOutput() }
+        // Удаление — последним, подальше от частых пунктов.
+        if (!track.isCue) MenuItem(Icons.Rounded.Delete, "Удалить с телефона", "Файл удалится насовсем", danger = true) { onDismiss(); actions.deleteTracks(listOf(track)) }
+    }
+}
+
+private class MenuTile(val icon: ImageVector, val title: String, val run: () -> Unit)
+
+/** Плитки быстрых действий, по четыре в ряд. */
+@Composable
+private fun MenuTiles(tiles: List<MenuTile>, onDismiss: () -> Unit) {
+    val ui = LocalUi.current
+    val t = ui.t
+    val shape = RoundedCornerShape(if (t.radius == 0.dp) 0.dp else 16.dp)
+    Column(Modifier.padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Пиксельный шрифт вдвое шире: по две плитки, иначе подписи обрываются.
+        val cols = if (pixelUi()) 2 else 4
+        tiles.chunked(cols).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                row.forEach { m ->
+                    Column(
+                        Modifier.weight(1f).height(64.dp).clip(shape).background(t.surface)
+                            .clickable(role = Role.Button) { onDismiss(); m.run() }.padding(horizontal = 4.dp, vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(m.icon, contentDescription = null, tint = ui.accentText, modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.height(5.dp))
+                        FitText(m.title, color = t.text, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    }
+                }
+                repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+    }
+}
+
+/** 2.5: вопрос перед тем, чего не вернуть. */
+data class ConfirmRequest(val title: String, val text: String, val confirm: String, val onConfirm: () -> Unit)
+
+@Composable
+fun ConfirmDialog(request: ConfirmRequest?, onDismiss: () -> Unit) {
+    val t = LocalUi.current.t
+    val holder = remember { arrayOfNulls<ConfirmRequest>(1) }
+    if (request != null) holder[0] = request
+    val shown = request ?: holder[0]
+    BottomPanel(visible = request != null, onDismiss = onDismiss) {
+        if (shown == null) return@BottomPanel
+        Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
+            Text(shown.title, color = t.text, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(8.dp))
+            Text(shown.text, color = t.muted, fontSize = 14.sp)
+            Spacer(Modifier.height(16.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TipButton("Отмена", primary = false, Modifier.weight(1f), onDismiss)
+                TipButton(shown.confirm, primary = true, Modifier.weight(1f)) { shown.onConfirm(); onDismiss() }
+            }
         }
     }
 }
