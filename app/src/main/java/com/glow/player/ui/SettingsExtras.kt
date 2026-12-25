@@ -72,6 +72,7 @@ class ExtraActions(
     val onClearBackground: () -> Unit = {},
     val onOpenEq: () -> Unit = {},
     val onTour: () -> Unit = {},
+    val onHandLab: () -> Unit = {},
 )
 
 @Composable
@@ -307,6 +308,13 @@ fun ExtraSettings(settings: AppSettings, onChange: ((AppSettings) -> AppSettings
             Column(Modifier.padding(16.dp)) {
                 ChoiceChips(listOf("ru", "en"), settings.language, { if (it == "ru") "Русский" else "English" }) { v -> onChange { it.copy(language = v) } }
             }
+        }
+
+    }
+    if (showSection("Glow X: проба")) {
+        SectionLabel("Glow X: проба")
+        Card {
+            LinkRow("Проба рук", "Пластинка под пальцем: крути, сжимай, держи петлю. И замеры, успевает ли звук", a.onHandLab)
         }
 
     }

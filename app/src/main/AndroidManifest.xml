@@ -27,6 +27,12 @@
     <!-- 1.14.1: установка скачанного обновления (Android спросит разрешение один раз). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Glow X: отклик в пальцах (Buzz). -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Glow X: шаги для бега в такт. Спрашивается только при включении. -->
+    <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
+    <uses-feature android:name="android.hardware.sensor.stepdetector" android:required="false" />
+    <uses-feature android:name="android.hardware.sensor.accelerometer" android:required="false" />
     <!-- Будильник с музыкой -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />

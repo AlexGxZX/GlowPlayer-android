@@ -58,6 +58,37 @@ object SleepTimer {
     }
 }
 
+/**
+ * Повтор отрезка A–B, мс от начала трека. С Glow X его держит служба: интерфейс можно закрыть, а отрезок
+ * возвращается точно в срок, а не когда экран соберётся проверить.
+ */
+object AbLoop {
+    data class State(val a: Long? = null, val b: Long? = null) {
+        val on get() = a != null && b != null
+    }
+
+    /** Короче отрезок не ставится. */
+    const val MIN_MS = 500L
+
+    private val _state = MutableStateFlow(State())
+    val state: StateFlow<State> = _state
+
+    /** Первое нажатие — точка A, второе — B (повтор пошёл), третье — сброс. */
+    fun mark(pos: Long): State {
+        val s = _state.value
+        _state.value = when {
+            s.a == null -> State(pos)
+            s.b == null && pos > s.a + MIN_MS -> State(s.a, pos)
+            else -> State()
+        }
+        return _state.value
+    }
+
+    fun clear() {
+        _state.value = State()
+    }
+}
+
 /** Сохранённая очередь: пишет служба, читают интерфейс при запуске и служба, когда её разбудили кнопкой. */
 object ResumeStore {
     data class Saved(val ids: List<String>, val index: Int, val position: Long, val shuffle: Boolean, val repeat: Int, val closed: Boolean)

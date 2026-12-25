@@ -449,14 +449,13 @@ private fun MorphPlay(k: PK) {
         spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessMediumLow), label = "playCorner",
     )
     val w by animateFloatAsState(if (k.playing) 128f else 96f, spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessLow), label = "playW")
-    val hf = androidx.compose.ui.platform.LocalHapticFeedback.current
     Box(
         Modifier
             .size(w.dp, 96.dp)
             .clip(RoundedCornerShape(corner.toInt()))
             .background(t.primaryButton)
             .clickable(interactionSource = src, indication = androidx.compose.material3.ripple(), role = Role.Button) {
-                hf.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                Buzz.play(Buzz.Touch.CLICK)
                 k.vm.togglePlay()
             },
         contentAlignment = Alignment.Center,

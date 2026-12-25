@@ -272,13 +272,12 @@ internal fun Modifier.coverGestures(liked: Boolean, onLike: () -> Unit, onSwipeU
     val up by rememberUpdatedState(onSwipeUp)
     val isLiked by rememberUpdatedState(liked)
     val threshold = with(LocalDensity.current) { 90.dp.toPx() }
-    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     return this
         .tourSpot("cover")
         .pointerInput(Unit) {
             detectTapGestures(onDoubleTap = {
                 if (!isLiked) like()
-                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                Buzz.play(Buzz.Touch.THUD)
                 scope.launch {
                     burst.snapTo(0.001f)
                     burst.animateTo(1f, tween(750))

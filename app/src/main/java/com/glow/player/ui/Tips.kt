@@ -172,6 +172,7 @@ object WhatsNew {
 
     /** Следующий выпуск: дописать новые строки, старые можно убрать. */
     val items = listOf(
+        Item("handLab", "Проба рук", SettingsPage.CONVENIENCE),
         Item("tempoMix", "Умный микс", SettingsPage.SOUND),
         Item("deviceEq", "Эквалайзер для каждых наушников", SettingsPage.SOUND),
         Item("tour", "Показать тур", SettingsPage.CONVENIENCE),

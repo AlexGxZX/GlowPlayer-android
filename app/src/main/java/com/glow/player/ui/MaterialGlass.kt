@@ -426,7 +426,6 @@ private fun NavItem(label: String, icon: ImageVector, on: Boolean, modifier: Mod
     }
     val pill by animateColorAsState(pillTarget, tween(if (ui.animations) 260 else 0), label = "navPill")
     val fg by animateColorAsState(fgTarget, tween(if (ui.animations) 260 else 0), label = "navFg")
-    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     Column(
         modifier
             .fillMaxHeight()
@@ -448,7 +447,7 @@ private fun NavItem(label: String, icon: ImageVector, on: Boolean, modifier: Mod
                 }
             }
             .clickable(role = Role.Tab) {
-                if (!on) haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                if (!on) Buzz.play(Buzz.Touch.CLICK)
                 onClick()
             },
         horizontalAlignment = Alignment.CenterHorizontally,

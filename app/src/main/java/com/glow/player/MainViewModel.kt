@@ -324,8 +324,6 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     val messages: kotlinx.coroutines.flow.SharedFlow<String> = _messages
 
     // 1.0: состояние, которое нужно уже в init.
-    private val _ab = MutableStateFlow<Pair<Long?, Long?>>(null to null)
-    val ab: StateFlow<Pair<Long?, Long?>> = _ab
     private val positions = PositionStore(app)
     val bookmarks: StateFlow<Map<Long, List<Long>>> = positions.bookmarks
     private val longTrackMs = 20 * 60_000L
@@ -417,7 +415,6 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
                 !countedCurrent && listenedForCurrent in 1L..29_999L
             ) store.recordSkip(prev)
             currentMediaId = mediaItem?.mediaId?.toLongOrNull()
-            _ab.value = null to null
             controller?.let { resumeLongTrack(it) }
             listenedForCurrent = 0L
             countedCurrent = false
@@ -563,9 +560,9 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
                 delay(TICK_MS)
                 val c = controller ?: continue
                 if (c.isPlaying) {
-                    _position.value = Position(c.currentPosition, c.duration.coerceAtLeast(0L))
+                    // Glow X: пока песня в руках, показываем место под пальцем, а не место замолчавшего плеера.
+                    _position.value = Position(com.glow.player.playback.Hand.positionMs?.toLong() ?: c.currentPosition, c.duration.coerceAtLeast(0L))
                     trackListening(c)
-                    checkAB(c)
                     if (tick % 5 == 0) rememberLongPosition(c)
                     if (++tick % 25 == 0) {
                         flushListening()
@@ -2654,27 +2651,10 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     // ---------- Повтор отрезка A–B ----------
 
-
     /** Первое нажатие — точка A, второе — B (повтор пошёл), третье — сброс. */
     fun markAB() {
-        val c = controller ?: return
-        val pos = c.currentPosition
-        val (a, b) = _ab.value
-        _ab.value = when {
-            a == null -> pos to null
-            b == null -> if (pos > a + 500) a to pos else null to null
-            else -> null to null
-        }
-        when {
-            _ab.value.second != null -> _messages.tryEmit("Повтор A–B включён")
-            _ab.value.first != null -> _messages.tryEmit("Точка A поставлена — теперь отметь B")
-            else -> _messages.tryEmit("Повтор A–B выключен")
-        }
-    }
-
-    private fun checkAB(c: MediaController) {
-        val (a, b) = _ab.value
-        if (a != null && b != null && c.currentPosition >= b) c.seekTo(a)
+        val s = com.glow.player.playback.AbLoop.mark((controller ?: return).currentPosition)
+        _messages.tryEmit(if (s.on) "Повтор A–B включён" else if (s.a != null) "Точка A поставлена — теперь отметь B" else "Повтор A–B выключен")
     }
 
     // ---------- Закладки и продолжение длинных треков ----------

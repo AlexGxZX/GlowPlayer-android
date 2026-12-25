@@ -87,6 +87,8 @@ sealed interface Route {
     data object Stats : Route
     data object Equalizer : Route
     data object Visualizer : Route
+    /** Glow X: пластинка, на которой проверяются жесты и задержка звука. */
+    data object HandLab : Route
     data class MoodR(val mood: com.glow.player.data.Mood) : Route
     data class PickTracks(val playlistId: String) : Route
     data object LyricsR : Route
@@ -321,6 +323,10 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
             else -> UiPalette.from(accent)
         },
     )
+
+    // Glow X: вибрация одна на всё приложение, сила — из настроек.
+    remember(context) { Buzz.init(context) }
+    Buzz.level = settings.look.haptics
 
     // ---------- Шрифт ----------
     val fontVersion by vm.fontVersion.collectAsStateWithLifecycle()
@@ -798,6 +804,7 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
                                                 lyricsFolder = settings.lyricsFolder,
                                                 missingCount = missingAll.size,
                                                 onOpenMissing = { go(Route.Missing) },
+                                                onHandLab = { go(Route.HandLab) },
                                                 onPickLyricsFolder = { lyricsFolderPicker.launch(null) },
                                                 onClearLyricsFolder = vm::clearLyricsFolder,
                                                 onSyncExport = { syncExport.launch("glow-sync.json") },
@@ -854,6 +861,7 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
                                 )
                             }
                             Route.Visualizer -> VisualizerScreen(vm = vm, player = player, bitmap = coverBitmap, onClose = ::back)
+                            Route.HandLab -> HandLabScreen(vm, player, coverBitmap, onBack = ::back)
                             Route.Missing -> MissingScreen(vm, onBack = ::back)
                             Route.LyricsR -> LyricsScreen(
                                 vm = vm, player = player, bitmap = coverBitmap,

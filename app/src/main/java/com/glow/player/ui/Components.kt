@@ -358,17 +358,11 @@ fun Modifier.pressable(
     val pressed by src.collectIsPressedAsState()
     val ui = LocalUi.current
     val sc by animateFloatAsState(if (pressed && ui.animations) 0.9f else 1f, tween(if (pressed) 90 else 220), label = "press")
-    val hf = androidx.compose.ui.platform.LocalHapticFeedback.current
     val view = androidx.compose.ui.platform.LocalView.current
     val look = ui.look
     val click = {
         // Вибрация и звук нажатий — по настройкам (Настройки → Мелочи).
-        if (haptic && look.haptics != com.glow.player.data.Haptics.OFF) {
-            hf.performHapticFeedback(
-                if (look.haptics == com.glow.player.data.Haptics.STRONG) androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress
-                else androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove,
-            )
-        }
+        if (haptic) Buzz.play(Buzz.Touch.CLICK)
         if (look.clickSound) view.playSoundEffect(android.view.SoundEffectConstants.CLICK)
         onClick()
     }
@@ -379,7 +373,7 @@ fun Modifier.pressable(
             indication = androidx.compose.material3.ripple(bounded = bounded),
             role = role,
             onLongClick = {
-                hf.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                Buzz.play(Buzz.Touch.THUD)
                 onLongClick()
             },
             onClick = click,

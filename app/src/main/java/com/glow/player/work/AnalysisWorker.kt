@@ -10,6 +10,7 @@ import androidx.work.WorkerParameters
 import com.glow.player.data.FeatureExtractor
 import com.glow.player.data.FeatureStore
 import com.glow.player.data.MusicRepository
+import com.glow.player.data.SongMaps
 import com.glow.player.data.TrackFeatures
 import java.util.concurrent.TimeUnit
 
@@ -33,6 +34,11 @@ class AnalysisWorker(context: Context, params: WorkerParameters) : CoroutineWork
             if (processed % 20 == 0) FeatureStore.save(ctx)
         }
         FeatureStore.save(ctx)
+        // Glow X: карты треков. Система даёт фоновой задаче около десяти минут за раз, остальное — в следующий.
+        for (t in tracks) {
+            if (isStopped) break
+            SongMaps.ensure(ctx, t)
+        }
         return Result.success()
     }
 

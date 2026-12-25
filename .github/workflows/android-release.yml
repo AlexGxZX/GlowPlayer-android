@@ -71,3 +71,5 @@ jobs:
           name: Glow ${{ env.VERSION }}
           body_path: notes.md
           files: Glow-${{ env.VERSION }}.apk
+          # 2.9.x — пробные сборки Glow X: обычным пользователям обновление на них не предлагается.
+          prerelease: ${{ startsWith(env.VERSION, '2.9.') }}

@@ -40,6 +40,7 @@ import androidx.media3.session.SessionResult
 import com.glow.player.R
 import com.glow.player.data.AppSettings
 import com.glow.player.data.FeatureStore
+import com.glow.player.data.SongMaps
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -52,6 +53,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 
@@ -90,6 +92,11 @@ class PlaybackService : MediaLibraryService() {
         // 2.3.2: порядок, который собрали руками в «Далее».
         ServiceBridge.pauseMusic = { player.pause() }
         ServiceBridge.shuffleOrder = { order -> if (order.size == player.mediaItemCount) player.setShuffleOrder(GlowShuffleOrder.of(order)) }
+        hand = HandControl(
+            this, player, handler,
+            main = { v, ms -> if (v == 0f) stopGhost(player); fade(FADE_HAND, gains[FADE_HAND], v, ms) },
+            focus = { on -> if (on) requestFocus() else { abandonFocus(); true } },
+        ).also { Hand.control = it }
         AlarmState.start = { ringAlarm() }
         AlarmState.stop = { stopAlarm() }
         // Частота нового трека могла смениться — перенастраиваем ЦАП.
@@ -104,6 +111,7 @@ class PlaybackService : MediaLibraryService() {
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                hand?.drop()
                 if (playWhenReady) {
                     resumeOnGain = false
                     if (!requestFocus()) {
@@ -132,6 +140,9 @@ class PlaybackService : MediaLibraryService() {
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                hand?.drop()
+                AbLoop.clear()
+                mapCurrent()
                 // Кроссфейд переключает трек сам, раньше конца, — для таймера «через N треков» это тоже конец трека.
                 if (crossfading || reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
                     SleepTimer.trackFinished()
@@ -391,6 +402,43 @@ class PlaybackService : MediaLibraryService() {
         PlaybackMessages.flow.tryEmit("Не получилось воспроизвести «$title» — пропускаю")
         p.seekToNextMediaItem()
         p.prepare()
+    }
+
+    // ---------- Glow X: песня в руках ----------
+
+    private var hand: HandControl? = null
+    private var mapJob: kotlinx.coroutines.Job? = null
+
+    /** Карта играющего трека. Ждём несколько секунд: при быстром пролистывании слушать каждый трек незачем. */
+    private fun mapCurrent() {
+        mapJob?.cancel()
+        SongMaps.current.value = null
+        val id = mainPlayer?.currentMediaItem?.mediaId?.toLongOrNull() ?: return
+        mapJob = scope.launch {
+            val t = library.tracks().firstOrNull { it.id == id } ?: return@launch
+            SongMaps.cached(this@PlaybackService, t)?.let { SongMaps.current.value = id to it; return@launch }
+            delay(4_000)
+            // Сменили трек — задача отменится посреди файла, недослушанное выбрасывается.
+            SongMaps.ensure(this@PlaybackService, t)?.let { SongMaps.current.value = id to it }
+        }
+    }
+
+    /** Повтор A–B: в последние мгновения отрезка ждём ровно столько, сколько осталось. */
+    private fun checkAB(p: ExoPlayer) {
+        val s = AbLoop.state.value
+        val a = s.a ?: return
+        val b = s.b ?: return
+        if (!p.isPlaying || hand?.sounding == true) return
+        val left = ((b - p.currentPosition) / p.playbackParameters.speed).toLong()
+        if (left > 110) return
+        handler.removeCallbacks(loopBack)
+        if (left <= 0) p.seekTo(a) else handler.postDelayed(loopBack, left)
+    }
+
+    private val loopBack = Runnable {
+        val s = AbLoop.state.value
+        val p = mainPlayer
+        if (p != null && s.on && p.isPlaying && p.currentPosition >= s.b!! - 40) p.seekTo(s.a!!)
     }
 
     // ---------- Место в очереди ----------
@@ -662,7 +710,7 @@ class PlaybackService : MediaLibraryService() {
                 spec.withUri(Uri.parse(com.glow.player.data.Yandex.streamUrl(spec.uri)))
             } else spec
         }
-        return DefaultMediaSourceFactory(resolving)
+        return DefaultMediaSourceFactory(resolving, GlowExtractors(this))
     }
 
     private fun renderers(analysis: Boolean) = object : DefaultRenderersFactory(this) {
@@ -710,6 +758,7 @@ class PlaybackService : MediaLibraryService() {
         override fun run() {
             mainPlayer?.let { p ->
                 checkSleep(p)
+                checkAB(p)
                 updateVolume()
                 checkCrossfade(p)
                 ticks++
@@ -736,6 +785,8 @@ class PlaybackService : MediaLibraryService() {
         val sec = AudioFx.crossfadeSec
         // Этот трек по таймеру сна последний — следующий не подмешиваем.
         if (SleepTimer.state.value.tracksLeft == 1) return
+        // Песня в руках или повторяется отрезок — следующий трек сейчас не нужен.
+        if (hand?.sounding == true || AbLoop.state.value.on) return
         if (sec <= 0 || ghost != null || !p.isPlaying || !p.hasNextMediaItem()) return
         if (p.repeatMode == Player.REPEAT_MODE_ONE) return
         val dur = p.duration
@@ -786,8 +837,8 @@ class PlaybackService : MediaLibraryService() {
     // Плавный старт, кроссфейд, приглушение, таймер сна и будильник меняют громкость независимо:
     // у каждого свой множитель, плеер получает произведение — они не перебивают друг друга.
 
-    private val gains = floatArrayOf(1f, 1f, 1f)
-    private val fadeTokens = IntArray(3)
+    private val gains = floatArrayOf(1f, 1f, 1f, 1f)
+    private val fadeTokens = IntArray(4)
 
     private fun updateVolume() {
         val p = mainPlayer ?: return
@@ -797,7 +848,8 @@ class PlaybackService : MediaLibraryService() {
             t * t
         }
         val common = gains[FADE_DUCK] * SleepTimer.gain(System.currentTimeMillis()) * alarm
-        val main = gains[FADE_MAIN] * common
+        hand?.volume = common
+        val main = gains[FADE_MAIN] * gains[FADE_HAND] * common
         if (p.volume != main) p.volume = main
         ghost?.let { it.volume = gains[FADE_GHOST] * common }
     }
@@ -1018,6 +1070,8 @@ class PlaybackService : MediaLibraryService() {
         private const val FADE_MAIN = 0
         private const val FADE_GHOST = 1
         private const val FADE_DUCK = 2
+        /** Плеер молчит, пока звучит «Рука». */
+        private const val FADE_HAND = 3
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -1076,11 +1130,14 @@ class PlaybackService : MediaLibraryService() {
             // Другое приложение начало играть музыку надолго.
             AudioManager.AUDIOFOCUS_LOSS -> {
                 resumeOnGain = false
+                hand?.drop()
                 p.pause()
             }
             // Звонок, голосовой помощник, запись голосового.
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT ->
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                hand?.drop()
                 if (st?.callAction == com.glow.player.data.CallAction.PAUSE) p.pause() else pauseForFocus(p)
+            }
             // Уведомление, навигатор.
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> when (st?.duckAction) {
                 com.glow.player.data.DuckAction.PAUSE -> pauseForFocus(p)
@@ -1104,6 +1161,11 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        Hand.control = null
+        hand?.close()
+        hand = null
+        SongMaps.current.value = null
+        AbLoop.clear()
         ServiceBridge.shuffleOrder = null
         ServiceBridge.pauseMusic = null
         AlarmState.start = null

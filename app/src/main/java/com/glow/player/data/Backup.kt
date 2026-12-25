@@ -29,7 +29,8 @@ object Backup {
 
     /** Что не нужно класть в копию: кэши и временные файлы. */
     // 2.3.2: вход в Яндекс Музыку (токен) в копию не кладём — архив могут переслать или выложить.
-    private fun skip(f: File) = f.name.endsWith(".tmp") || SafeFile.isService(f) || f.name == "yandex.json" || f.path.contains("/cache/")
+    // Glow X: карты треков считаются заново, а весят больше всего остального.
+    private fun skip(f: File) = f.name.endsWith(".tmp") || SafeFile.isService(f) || f.name == "yandex.json" || f.parentFile?.name == SongMaps.DIR || f.path.contains("/cache/")
 
     suspend fun export(context: Context, uri: Uri): Boolean = withContext(Dispatchers.IO) {
         runCatching {
