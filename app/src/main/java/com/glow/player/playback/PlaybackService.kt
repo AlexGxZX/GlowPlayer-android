@@ -87,6 +87,11 @@ class PlaybackService : MediaLibraryService() {
         // 2.1.2: добавленное при перемешивании встаёт в конец (или сразу за текущим), а не в случайное место.
         player.setShuffleOrder(GlowShuffleOrder())
         mainPlayer = player
+        // 2.3.2: порядок, который собрали руками в «Далее».
+        ServiceBridge.pauseMusic = { player.pause() }
+        ServiceBridge.shuffleOrder = { order -> if (order.size == player.mediaItemCount) player.setShuffleOrder(GlowShuffleOrder.of(order)) }
+        AlarmState.start = { ringAlarm() }
+        AlarmState.stop = { stopAlarm() }
         // Частота нового трека могла смениться — перенастраиваем ЦАП.
         player.addListener(object : Player.Listener {
             override fun onTracksChanged(tracks: androidx.media3.common.Tracks) = applyBitPerfect()
@@ -100,23 +105,75 @@ class PlaybackService : MediaLibraryService() {
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (playWhenReady) {
+                    resumeOnGain = false
                     if (!requestFocus()) {
                         player.pause()
                         return
                     }
-                } else if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) {
+                    // Фокус снова наш: приглушение от прошлого уведомления не должно остаться.
+                    ducked = false
+                    fade(FADE_DUCK, 1f, 1f, 0L)
+                } else if (focusPause) {
+                    // 2.3.2: паузу поставили мы сами из-за звонка — фокус не отдаём, иначе система
+                    // не скажет, что звонок закончился, и музыка не продолжится.
+                    focusPause = false
+                } else {
                     resumeOnGain = false
                     abandonFocus()
+                    if (AlarmState.ringing.value) stopAlarm()
+                    if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) SleepTimer.clear()
                 }
                 if (!playWhenReady) {
                     stopGhost(player)
                 } else if (AudioFx.fadeIn && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST && ghost == null) {
                     // Плавный старт: музыка не обрушивается сразу на полной громкости.
-                    ramp(0f, 1f, 900L) { player.volume = it }
+                    fade(FADE_MAIN, 0f, 1f, 900L)
                 }
             }
 
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                // Кроссфейд переключает трек сам, раньше конца, — для таймера «через N треков» это тоже конец трека.
+                if (crossfading || reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
+                    SleepTimer.trackFinished()
+                }
+                // Треки Яндекса идут по сети: без этого Wi-Fi засыпает вместе с экраном.
+                val online = mediaItem?.localConfiguration?.uri?.scheme == com.glow.player.data.Yandex.SCHEME
+                player.setWakeMode(if (online) C.WAKE_MODE_NETWORK else C.WAKE_MODE_LOCAL)
+            }
+
+            override fun onPlaybackStateChanged(state: Int) {
+                // Очередь кончилась раньше, чем таймер «через N треков».
+                if (state == Player.STATE_ENDED && SleepTimer.state.value.tracksLeft > 0) SleepTimer.clear()
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying) {
+                    failures = 0
+                } else {
+                    ResumeStore.save(this@PlaybackService, player)
+                    ListenLog.flush(this@PlaybackService)
+                }
+            }
+
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) = skipBroken(player, error)
+
             override fun onEvents(p: Player, events: Player.Events) {
+                if (events.contains(Player.EVENT_TIMELINE_CHANGED)) ResumeStore.queueChanged()
+                // Перемешали или собрали новую очередь: играющий трек — первый в порядке,
+                // иначе всё, что выпало раньше него, не прозвучало бы.
+                val turnedOn = events.contains(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED) && p.shuffleModeEnabled
+                val fresh = events.contains(Player.EVENT_TIMELINE_CHANGED) && GlowShuffleOrder.fresh
+                if (turnedOn || fresh) {
+                    GlowShuffleOrder.fresh = false
+                    if (p.mediaItemCount > 1) player.setShuffleOrder(GlowShuffleOrder.startingWith(p.mediaItemCount, p.currentMediaItemIndex))
+                }
+                if (events.containsAny(
+                        Player.EVENT_TIMELINE_CHANGED,
+                        Player.EVENT_MEDIA_ITEM_TRANSITION,
+                        Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED,
+                        Player.EVENT_REPEAT_MODE_CHANGED,
+                    )
+                ) saveSoon()
                 if (events.containsAny(
                         Player.EVENT_MEDIA_ITEM_TRANSITION,
                         Player.EVENT_IS_PLAYING_CHANGED,
@@ -157,12 +214,15 @@ class PlaybackService : MediaLibraryService() {
                 com.glow.player.data.OnlineProxy.apply(it.look.proxy)
                 com.glow.player.data.Yandex.quality = it.look.ymQuality
                 applyBitPerfect()
+                AudioFx.hasReplayGain = trackHasGain && AudioFx.replayGainEnabled
                 // 2.1: пропуск тишины — силами Media3 (сокращает паузы, тишину в начале и в конце).
                 player.skipSilenceEnabled = it.trimSilence && !AudioFx.bitPerfect
                 applyAutoGain(player)
                 updateButtons(player)
             }
         }
+        // 2.3.2: «до конца трека» останавливает сам плеер — ровно на границе, следующий трек не успевает начаться.
+        scope.launch { SleepTimer.state.collect { player.pauseAtEndOfMediaItems = it.tracksLeft == 1 } }
         // Если анализ громкости закончился во время трека — подхватываем.
         scope.launch { FeatureStore.ensureLoaded(this@PlaybackService) }
         scope.launch {
@@ -278,6 +338,14 @@ class PlaybackService : MediaLibraryService() {
             LibraryResult.ofItemList(ImmutableList.copyOf(all.subList(from, to)), params)
         }
 
+        /** 2.3.2: «Играть» в виджете или на гарнитуре, когда Glow выгружен: продолжаем сохранённую очередь. */
+        override fun onPlaybackResumption(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = scope.future {
+            savedQueue() ?: throw UnsupportedOperationException("нет сохранённой очереди")
+        }
+
         // Голос («Окей, Google, включи … в Glow») и Android Auto присылают треки без адреса файла.
         override fun onAddMediaItems(
             mediaSession: MediaSession,
@@ -286,6 +354,84 @@ class PlaybackService : MediaLibraryService() {
         ): ListenableFuture<MutableList<MediaItem>> = scope.future {
             library.resolve(mediaItems).toMutableList()
         }
+    }
+
+    /** Очередь, которая играла в прошлый раз (файлы, которых уже нет, пропускаем). */
+    private suspend fun savedQueue(): MediaSession.MediaItemsWithStartPosition? {
+        val saved = ResumeStore.load(this) ?: return null
+        val byId = HashMap<String, com.glow.player.data.Track>()
+        library.tracks().forEach { byId[it.id.toString()] = it }
+        byId.putAll(com.glow.player.data.Yandex.knownTracks())
+        val items = saved.ids.mapNotNull { byId[it] }.map(library::playable)
+        if (items.isEmpty()) return null
+        val (index, position) = ResumeStore.place(saved) { it in byId }
+        mainPlayer?.let {
+            it.shuffleModeEnabled = saved.shuffle
+            it.repeatMode = saved.repeat
+        }
+        ResumeStore.closed = saved.closed
+        return MediaSession.MediaItemsWithStartPosition(items, index, position)
+    }
+
+    // ---------- Битые файлы ----------
+
+    private var failures = 0
+
+    /** Файл не открылся: идём дальше (и при закрытом интерфейсе), но не бесконечно. Само ничего не включаем. */
+    private fun skipBroken(p: Player, error: androidx.media3.common.PlaybackException) {
+        val title = p.currentMediaItem?.mediaMetadata?.title ?: "трек"
+        com.glow.player.data.Diag.log("play", "«$title»: ${error.errorCodeName} ${error.cause?.message.orEmpty()}")
+        if (!p.playWhenReady) return
+        if (++failures > MAX_FAILURES || !p.hasNextMediaItem()) {
+            failures = 0
+            p.pause()
+            PlaybackMessages.flow.tryEmit("Не получилось воспроизвести «$title»")
+            return
+        }
+        PlaybackMessages.flow.tryEmit("Не получилось воспроизвести «$title» — пропускаю")
+        p.seekToNextMediaItem()
+        p.prepare()
+    }
+
+    // ---------- Место в очереди ----------
+
+    private val saveNow = Runnable { mainPlayer?.let { ResumeStore.save(this, it) } }
+
+    private fun saveSoon() {
+        handler.removeCallbacks(saveNow)
+        handler.postDelayed(saveNow, 700L)
+    }
+
+    // ---------- Будильник ----------
+
+    private var alarmFrom = 0L
+    private var alarmRampMs = 0L
+
+    /** Включить музыку будильника. false — играть нечего. */
+    private suspend fun ringAlarm(): Boolean {
+        val p = mainPlayer ?: return false
+        if (AlarmState.ringing.value && p.playWhenReady) return true
+        val st = settingsRepo.settings.first()
+        val list = library.alarmTracks(st)
+        if (list.isEmpty()) return false
+        SleepTimer.clear()
+        alarmRampMs = st.alarmRampSec.coerceAtLeast(5) * 1000L
+        alarmFrom = android.os.SystemClock.uptimeMillis()
+        AlarmState.ringing.value = true
+        ResumeStore.closed = false
+        p.shuffleModeEnabled = false
+        updateVolume()
+        p.setMediaItems(list.map(library::playable), 0, 0L)
+        p.prepare()
+        p.play()
+        return p.playWhenReady
+    }
+
+    private fun stopAlarm() {
+        alarmFrom = 0L
+        AlarmState.ringing.value = false
+        mainPlayer?.pause()
+        com.glow.player.alarm.AlarmNotice.cancel(this)
     }
 
     /** Кнопки в уведомлении: лайк, перемешивание, повтор. */
@@ -417,6 +563,7 @@ class PlaybackService : MediaLibraryService() {
         val p = mainPlayer ?: return
         val dev = audioManager?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.firstOrNull { it.id == id }
         p.setPreferredAudioDevice(dev)
+        ghost?.setPreferredAudioDevice(dev)
         AudioRoute.preferredId.value = dev?.id
         updateRoute()
     }
@@ -469,8 +616,9 @@ class PlaybackService : MediaLibraryService() {
         if (todo.isEmpty()) return
         r128Job = scope.launch {
             for ((id, uri) in todo) store.ensure(this@PlaybackService, id, uri)
-            val cur = player.currentMediaItem?.mediaId?.toLongOrNull()
-            if (cur != null && store.gainDb(cur) != null && !AudioFx.r128Known) applyAutoGain(player)
+            // Пока мерили, трек мог смениться — применяем замер и, если нужно, меряем уже новый.
+            r128Job = null
+            applyAutoGain(player)
         }
     }
 
@@ -524,17 +672,39 @@ class PlaybackService : MediaLibraryService() {
 
     private var mainPlayer: ExoPlayer? = null
     private var ghost: ExoPlayer? = null
-    private var rampToken = 0
+    private var crossfading = false
+    private var ticks = 0L
 
     private val crossfadeTick = object : Runnable {
         override fun run() {
-            mainPlayer?.let { checkCrossfade(it) }
+            mainPlayer?.let { p ->
+                checkSleep(p)
+                updateVolume()
+                checkCrossfade(p)
+                ticks++
+                if (p.isPlaying) {
+                    if (ticks % 10 == 0L && !ListenLog.uiAlive) {
+                        ListenLog.tick(this@PlaybackService, p.currentMediaItem?.mediaId, p.duration, 1000L)
+                    }
+                    if (ticks % 50 == 0L) ResumeStore.save(this@PlaybackService, p)
+                }
+            }
             handler.postDelayed(this, 100L)
         }
     }
 
+    /** Время таймера сна вышло. */
+    private fun checkSleep(p: ExoPlayer) {
+        val at = SleepTimer.state.value.at ?: return
+        if (System.currentTimeMillis() < at) return
+        p.pause()
+        SleepTimer.clear()
+    }
+
     private fun checkCrossfade(p: ExoPlayer) {
         val sec = AudioFx.crossfadeSec
+        // Этот трек по таймеру сна последний — следующий не подмешиваем.
+        if (SleepTimer.state.value.tracksLeft == 1) return
         if (sec <= 0 || ghost != null || !p.isPlaying || !p.hasNextMediaItem()) return
         if (p.repeatMode == Player.REPEAT_MODE_ONE) return
         val dur = p.duration
@@ -554,16 +724,21 @@ class PlaybackService : MediaLibraryService() {
             .setAudioAttributes(musicAttributes, /* handleAudioFocus = */ false)
             .build()
         g.setMediaItem(cur, p.currentPosition)
-        g.volume = p.volume
+        g.playbackParameters = p.playbackParameters
+        audioManager?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.firstOrNull { it.id == AudioRoute.preferredId.value }
+            ?.let { g.setPreferredAudioDevice(it) }
+        ghost = g
+        gains[FADE_GHOST] = gains[FADE_MAIN]
+        updateVolume()
         g.prepare()
         g.play()
-        ghost = g
+        gains[FADE_MAIN] = 0f
+        updateVolume()
+        crossfading = true
         p.seekToNextMediaItem()
-        p.volume = 0f
-        ramp(0f, 1f, fadeMs, onEnd = { stopGhost(p) }) { k ->
-            p.volume = k
-            ghost?.volume = 1f - k
-        }
+        crossfading = false
+        fade(FADE_GHOST, 1f, 0f, fadeMs)
+        fade(FADE_MAIN, 0f, 1f, fadeMs, onEnd = { stopGhost(p) })
     }
 
     private fun stopGhost(p: ExoPlayer) {
@@ -572,21 +747,45 @@ class PlaybackService : MediaLibraryService() {
             it.release()
         }
         ghost = null
-        p.volume = 1f
+        fade(FADE_MAIN, 1f, 1f, 0L)
     }
 
-    /** Плавное изменение громкости. Новый ramp отменяет предыдущий. */
-    private fun ramp(from: Float, to: Float, durationMs: Long, onEnd: () -> Unit = {}, apply: (Float) -> Unit) {
-        val token = ++rampToken
+    // ---------- Громкость ----------
+    //
+    // Плавный старт, кроссфейд, приглушение, таймер сна и будильник меняют громкость независимо:
+    // у каждого свой множитель, плеер получает произведение — они не перебивают друг друга.
+
+    private val gains = floatArrayOf(1f, 1f, 1f)
+    private val fadeTokens = IntArray(3)
+
+    private fun updateVolume() {
+        val p = mainPlayer ?: return
+        val alarm = if (alarmFrom == 0L) 1f else {
+            val t = ((android.os.SystemClock.uptimeMillis() - alarmFrom).toFloat() / alarmRampMs).coerceIn(0f, 1f)
+            if (t >= 1f) alarmFrom = 0L
+            t * t
+        }
+        val common = gains[FADE_DUCK] * SleepTimer.gain(System.currentTimeMillis()) * alarm
+        val main = gains[FADE_MAIN] * common
+        if (p.volume != main) p.volume = main
+        ghost?.let { it.volume = gains[FADE_GHOST] * common }
+    }
+
+    /** Плавно изменить один множитель громкости. Новое изменение того же множителя отменяет прошлое. */
+    private fun fade(slot: Int, from: Float, to: Float, durationMs: Long, onEnd: () -> Unit = {}) {
+        val token = ++fadeTokens[slot]
+        gains[slot] = if (durationMs <= 0) to else from
+        updateVolume()
+        if (durationMs <= 0) return
         val start = android.os.SystemClock.uptimeMillis()
-        apply(from)
         val step = object : Runnable {
             override fun run() {
-                if (token != rampToken) return
+                if (token != fadeTokens[slot]) return
                 val t = ((android.os.SystemClock.uptimeMillis() - start).toFloat() / durationMs).coerceIn(0f, 1f)
                 // Мягкая кривая: ухо воспринимает громкость нелинейно.
                 val eased = t * t * (3f - 2f * t)
-                apply(from + (to - from) * eased)
+                gains[slot] = from + (to - from) * eased
+                updateVolume()
                 if (t < 1f) handler.postDelayed(this, 30L) else onEnd()
             }
         }
@@ -603,9 +802,18 @@ class PlaybackService : MediaLibraryService() {
         presses = 0
         if (p == null) return@Runnable
         when (count) {
-            1 -> if (p.isPlaying) p.pause() else {
-                p.prepare()
-                p.play()
+            1 -> when {
+                p.isPlaying -> p.pause()
+                p.mediaItemCount == 0 -> scope.launch {
+                    val q = savedQueue() ?: return@launch
+                    p.setMediaItems(q.mediaItems, q.startIndex, q.startPositionMs)
+                    p.prepare()
+                    p.play()
+                }
+                else -> {
+                    p.prepare()
+                    p.play()
+                }
             }
             2 -> runAction(p, AudioFx.headsetDouble)
             else -> runAction(p, AudioFx.headsetTriple)
@@ -633,7 +841,7 @@ class PlaybackService : MediaLibraryService() {
         when (action) {
             HeadsetAction.NEXT -> p.seekToNext()
             HeadsetAction.PREVIOUS -> p.seekToPrevious()
-            HeadsetAction.FORWARD -> p.seekTo((p.currentPosition + 10_000).coerceAtMost(p.duration.coerceAtLeast(0)))
+            HeadsetAction.FORWARD -> p.seekTo((p.currentPosition + 10_000).let { if (p.duration > 0) it.coerceAtMost(p.duration) else it })
             HeadsetAction.REWIND -> p.seekTo((p.currentPosition - 10_000).coerceAtLeast(0))
             HeadsetAction.NOTHING -> Unit
         }
@@ -647,6 +855,7 @@ class PlaybackService : MediaLibraryService() {
         AudioDeviceInfo.TYPE_WIRED_HEADSET,
         AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
         AudioDeviceInfo.TYPE_USB_HEADSET,
+        26, // TYPE_BLE_HEADSET (Android 12+): наушники с Bluetooth LE Audio
     )
     private var deviceCallbackReady = false
     private val deviceCallback = object : AudioDeviceCallback() {
@@ -676,6 +885,9 @@ class PlaybackService : MediaLibraryService() {
             }, 900L)
         }
     }
+
+    /** В самом файле есть тег ReplayGain. */
+    private var trackHasGain = false
 
     private fun readStreamInfo(player: Player, tracks: Tracks) {
         var info: StreamInfo? = null
@@ -715,6 +927,7 @@ class PlaybackService : MediaLibraryService() {
             }
         }
         AudioFx.replayGainDb = info?.replayGainDb?.coerceIn(-15f, 10f) ?: 0f
+        trackHasGain = info?.replayGainDb != null
         AudioFx.hasReplayGain = info?.replayGainDb != null && AudioFx.replayGainEnabled
         AudioFx.setStreamInfo(info)
         applyAutoGain(player)
@@ -766,6 +979,14 @@ class PlaybackService : MediaLibraryService() {
         const val CMD_SHUFFLE = "glow.shuffle"
         const val CMD_REPEAT = "glow.repeat"
         const val CMD_OUTPUT = "glow.output"
+
+        /** Столько файлов подряд не открылось — останавливаемся. */
+        private const val MAX_FAILURES = 10
+
+        // Множители громкости: основной плеер, хвост прошлого трека при кроссфейде, приглушение.
+        private const val FADE_MAIN = 0
+        private const val FADE_GHOST = 1
+        private const val FADE_DUCK = 2
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -780,6 +1001,16 @@ class PlaybackService : MediaLibraryService() {
     private var focusRequest: android.media.AudioFocusRequest? = null
     private var resumeOnGain = false
     private var ducked = false
+    /** Пауза, которую ставим мы сами из-за потери фокуса (а не человек). */
+    private var focusPause = false
+
+    /** Пауза на время звонка: фокус держим, чтобы узнать, когда звонок закончится. */
+    private fun pauseForFocus(p: ExoPlayer) {
+        if (!p.playWhenReady) return
+        focusPause = true
+        p.pause()
+        resumeOnGain = true
+    }
 
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change -> handler.post { onFocusChange(change) } }
 
@@ -817,26 +1048,21 @@ class PlaybackService : MediaLibraryService() {
                 p.pause()
             }
             // Звонок, голосовой помощник, запись голосового.
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> if (p.isPlaying) {
-                resumeOnGain = st?.callAction != com.glow.player.data.CallAction.PAUSE
-                p.pause()
-            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT ->
+                if (st?.callAction == com.glow.player.data.CallAction.PAUSE) p.pause() else pauseForFocus(p)
             // Уведомление, навигатор.
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> when (st?.duckAction) {
-                com.glow.player.data.DuckAction.PAUSE -> if (p.isPlaying) {
-                    resumeOnGain = true
-                    p.pause()
-                }
+                com.glow.player.data.DuckAction.PAUSE -> pauseForFocus(p)
                 com.glow.player.data.DuckAction.IGNORE -> Unit
                 else -> {
                     ducked = true
-                    p.volume = 0.25f
+                    fade(FADE_DUCK, 0.25f, 0.25f, 0L)
                 }
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
                 if (ducked) {
                     ducked = false
-                    ramp(p.volume, 1f, 400L) { p.volume = it }
+                    fade(FADE_DUCK, gains[FADE_DUCK], 1f, 400L)
                 }
                 if (resumeOnGain) {
                     resumeOnGain = false
@@ -847,7 +1073,15 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        ServiceBridge.shuffleOrder = null
+        ServiceBridge.pauseMusic = null
+        AlarmState.start = null
+        AlarmState.stop = null
+        AlarmState.ringing.value = false
+        SleepTimer.clear()
         abandonFocus()
+        ListenLog.flush(this)
+        mainPlayer?.let { ResumeStore.save(this, it) }
         mainPlayer?.let { stopGhost(it) }
         mainPlayer = null
         scope.cancel()

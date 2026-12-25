@@ -110,10 +110,10 @@ class LibraryStore(context: Context) {
 
     /** Трек переехал (новый id в медиатеке) — переносим плейлисты, историю, теги и пропуски. */
     fun remap(old: Long, new: Long) {
-        _playlists.update { list -> list.map { p -> if (old in p.trackIds) p.copy(trackIds = p.trackIds.map { if (it == old) new else it }) else p } }
+        _playlists.update { list -> list.map { p -> if (old in p.trackIds) p.copy(trackIds = p.trackIds.map { if (it == old) new else it }.distinct()) else p } }
         _history.update { h -> h.map { if (it.trackId == old) it.copy(trackId = new) else it } }
-        _tags.value[old]?.let { e -> setTags(new, e); setTags(old, null) }
-        _skips.value[old]?.let { v -> _skips.update { (it - old) + (new to v) } }
+        _tags.value[old]?.let { e -> if (new !in _tags.value) setTags(new, e); setTags(old, null) }
+        _skips.value[old]?.let { v -> _skips.update { (it - old) + (new to (it[new] ?: 0) + v) } }
         savePlaylists()
         saveHistory()
         saveSkipsNow()
@@ -224,6 +224,13 @@ class LibraryStore(context: Context) {
             (cur + events.filter { (it.trackId to it.at / 1000) !in seen }).sortedBy { it.at }.takeLast(MAX_HISTORY)
         }
         saveHistory()
+    }
+
+    /** 2.3.2: время прослушивания, которое насчитала служба при закрытом интерфейсе (день → мс). */
+    fun mergeListening(days: Map<String, Long>) {
+        if (days.isEmpty()) return
+        _listening.update { m -> m + days.mapValues { (d, ms) -> (m[d] ?: 0L) + ms } }
+        saveListening()
     }
 
     /** Плейлист с таким именем дополняется, иначе создаётся новый. */

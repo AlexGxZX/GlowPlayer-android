@@ -176,7 +176,7 @@ class GlowWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = GlowWidget()
 }
 
-private suspend fun withController(context: Context, block: (MediaController) -> Unit) = withContext(Dispatchers.Main) {
+private suspend fun withController(context: Context, block: suspend (MediaController) -> Unit) = withContext(Dispatchers.Main) {
     val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
     val controller = MediaController.Builder(context, token).buildAsync().await()
     try {
@@ -193,6 +193,8 @@ class ToggleAction : ActionCallback {
                 c.prepare()
                 c.play()
             }
+            // Glow был выгружен: ждём, пока служба поднимет сохранённую очередь, иначе она закроется вместе с нами.
+            if (c.mediaItemCount == 0) kotlinx.coroutines.withTimeoutOrNull(8_000) { while (!c.isPlaying) kotlinx.coroutines.delay(100) }
         }
     }
 }

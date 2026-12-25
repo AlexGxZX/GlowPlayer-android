@@ -80,7 +80,11 @@ object FlowBackground {
 
     /** Что сработало сейчас: правила и схемы под это событие. */
     internal fun handle(context: Context, kind: FlowTrigger, device: String) {
-        if (!enabled(context) || FlowEngine.alive) return
+        if (!enabled(context)) return
+        if (FlowEngine.alive) {
+            if (kind == FlowTrigger.TIME) FlowEngine.checkTime?.invoke()
+            return
+        }
         val (rules, graphs) = FlowStore.readFile(context)
         val c = Calendar.getInstance()
         val minute = c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)

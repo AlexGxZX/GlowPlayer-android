@@ -25,6 +25,7 @@ class PlayPauseTile : TileService() {
 
     private val scope = MainScope()
     private var controller: MediaController? = null
+    private var connectJob: kotlinx.coroutines.Job? = null
 
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) = refresh()
@@ -32,10 +33,19 @@ class PlayPauseTile : TileService() {
 
     override fun onStartListening() {
         super.onStartListening()
-        scope.launch {
+        connectJob?.cancel()
+        connectJob = scope.launch {
             runCatching {
                 val token = SessionToken(this@PlayPauseTile, ComponentName(this@PlayPauseTile, PlaybackService::class.java))
-                val c = MediaController.Builder(this@PlayPauseTile, token).buildAsync().await()
+                val future = MediaController.Builder(this@PlayPauseTile, token).buildAsync()
+                val c = try {
+                    future.await()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    // Шторку закрыли раньше, чем подключились: иначе соединение осталось бы висеть.
+                    MediaController.releaseFuture(future)
+                    throw e
+                }
+                controller?.release()
                 controller = c
                 c.addListener(listener)
             }
@@ -44,6 +54,7 @@ class PlayPauseTile : TileService() {
     }
 
     override fun onStopListening() {
+        connectJob?.cancel()
         controller?.removeListener(listener)
         controller?.release()
         controller = null

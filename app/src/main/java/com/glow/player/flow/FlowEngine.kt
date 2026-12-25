@@ -65,24 +65,31 @@ class FlowEngine(
             IntentFilter().apply { addAction(Intent.ACTION_POWER_CONNECTED); addAction(Intent.ACTION_POWER_DISCONNECTED) },
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
+        checkTime = { main.post { if (startedAt != 0L) minuteTick() } }
         timeJob = scope.launch {
-            var lastMinute = -1
+            lastMinute = -1
             while (isActive) {
-                val c = Calendar.getInstance()
-                val minute = c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)
-                if (minute != lastMinute) {
-                    if (lastMinute >= 0) fireTime(c, minute)
-                    lastMinute = minute
-                }
+                minuteTick()
                 delay(20_000)
             }
         }
+    }
+
+    private var lastMinute = -1
+
+    private fun minuteTick() {
+        val c = Calendar.getInstance()
+        val minute = c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)
+        if (minute == lastMinute) return
+        if (lastMinute >= 0) fireTime(c, minute)
+        lastMinute = minute
     }
 
     fun stop() {
         if (startedAt == 0L) return
         startedAt = 0L
         alive = false
+        checkTime = null
         runCatching { audio.unregisterAudioDeviceCallback(deviceCallback) }
         runCatching { context.unregisterReceiver(power) }
         timeJob?.cancel()
@@ -151,6 +158,9 @@ class FlowEngine(
     companion object {
         /** Движок жив в этом процессе — фоновый приёмник тогда ничего не делает (иначе сработает дважды). */
         @Volatile var alive = false
+
+        /** 2.3.2: телефон спал и проверка раз в 20 секунд стояла — системный будильник просит посмотреть на часы сейчас. */
+        @Volatile var checkTime: (() -> Unit)? = null
 
         /** «ЧЧ:ММ» → минута суток или -1. */
         fun timeOf(s: String): Int {

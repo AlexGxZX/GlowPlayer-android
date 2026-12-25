@@ -45,7 +45,14 @@ import com.glow.player.alarm.AlarmScheduler
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.session.SessionCommand
 import kotlinx.coroutines.flow.first
+import com.glow.player.playback.AlarmState
+import com.glow.player.playback.GlowShuffleOrder
+import com.glow.player.playback.ListenLog
+import com.glow.player.playback.PlaybackMessages
 import com.glow.player.playback.PlaybackService
+import com.glow.player.playback.ResumeStore
+import com.glow.player.playback.ServiceBridge
+import com.glow.player.playback.SleepTimer
 import com.glow.player.playback.StreamInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -74,8 +81,6 @@ data class QueueEntry(val index: Int, val track: Track, val pinned: Boolean = fa
 /** Что убрали из очереди последним — чтобы можно было вернуть. */
 @Immutable
 data class RemovedItem(val index: Int, val track: Track, val at: Long)
-
-enum class SleepMode { TIME, END_OF_TRACK, AFTER_TRACKS }
 
 /** Состояние плеера БЕЗ позиции: меняется редко, поэтому списки не перерисовываются каждые полсекунды. */
 @Immutable
@@ -117,7 +122,6 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     private val repo = MusicRepository(app)
     private val settingsRepo = SettingsRepository(app)
     val store = LibraryStore(app)
-    private val resume = app.getSharedPreferences("resume", Context.MODE_PRIVATE)
 
     val settings: StateFlow<AppSettings> =
         settingsRepo.settings.stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
@@ -161,10 +165,14 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     private var radio = false
 
     /** 2.0.2: очередь из плейлиста — играют только его треки, «Продолжать похожими» её не дополняет. */
-    private var closedQueue = false
+    private var closedQueue = ResumeStore.closed
+        set(v) {
+            field = v
+            ResumeStore.closed = v
+        }
     /** 2.1: треки плейлиста, который сейчас играет, — для кнопки «Весь плейлист». */
     private var closedSource: List<Track>? = null
-    private val _playlistQueue = MutableStateFlow(false)
+    private val _playlistQueue = MutableStateFlow(ResumeStore.closed)
     val playlistQueue: StateFlow<Boolean> = _playlistQueue
     val listening: StateFlow<Map<String, Long>> = store.listening
 
@@ -320,9 +328,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     val bookmarks: StateFlow<Map<Long, List<Long>>> = positions.bookmarks
     private val longTrackMs = 20 * 60_000L
     private var pendingSearch: String? = null
-    private val _alarmRinging = MutableStateFlow(false)
-    val alarmRinging: StateFlow<Boolean> = _alarmRinging
-    private var alarmJob: Job? = null
+    val alarmRinging: StateFlow<Boolean> = AlarmState.ringing
     private val known = com.glow.player.data.KnownTracks(app)
     private val _missing = MutableStateFlow<List<com.glow.player.data.MissingTrack>>(emptyList())
     /** Пропавшие треки: на них ссылаются плейлисты, история, оценки, а файла уже нет. */
@@ -361,17 +367,23 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     val removed: StateFlow<RemovedItem?> = _removed
 
     /** Прошлая очередь (до последнего «включить список»), чтобы её можно было вернуть. */
-    private data class QueueSnapshot(val ids: List<String>, val index: Int, val position: Long)
+    private data class QueueSnapshot(
+        val ids: List<String>, val index: Int, val position: Long,
+        val radio: Boolean, val closed: Boolean, val source: List<Track>?, val wave: YmWave?,
+    )
+
+    private fun snapshot(c: MediaController) = QueueSnapshot(
+        (0 until c.mediaItemCount).map { c.getMediaItemAt(it).mediaId },
+        c.currentMediaItemIndex, c.currentPosition, radio, closedQueue, closedSource, ymWave,
+    )
+
     private var previousQueue: QueueSnapshot? = null
     private val _hasPreviousQueue = MutableStateFlow(false)
     val hasPreviousQueue: StateFlow<Boolean> = _hasPreviousQueue
 
-    private var sleepMode = SleepMode.TIME
-    private var sleepTracksLeft = 0
     private var mediaObserver: android.database.ContentObserver? = null
     private var rescanJob: Job? = null
     private var controller: MediaController? = null
-    private var sleepJob: Job? = null
     private var restored = false
 
     // Учёт прослушивания текущего трека.
@@ -402,43 +414,52 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
             if (prev != null && reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK &&
                 !countedCurrent && listenedForCurrent in 1L..29_999L
             ) store.recordSkip(prev)
-            controller?.let { rememberLongPosition(it) }
             currentMediaId = mediaItem?.mediaId?.toLongOrNull()
             _ab.value = null to null
             controller?.let { resumeLongTrack(it) }
             listenedForCurrent = 0L
             countedCurrent = false
             mediaItem?.mediaId?.let { pinned.remove(it) }
-            handleSleepOnTransition(reason)
             maybeExtendQueue()
-            saveResume()
             if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) flowEngine.event(com.glow.player.flow.FlowTrigger.TRACK_CHANGE)
-        }
-
-        override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-            // Битый или недоступный файл: сообщаем и идём дальше, а не встаём.
-            val c = controller ?: return
-            val title = c.currentMediaItem?.mediaMetadata?.title ?: "трек"
-            com.glow.player.data.Diag.log("play", "«$title»: ${error.errorCodeName} ${error.cause?.message.orEmpty()}")
-            _messages.tryEmit("Не получилось воспроизвести «$title» — пропускаю")
-            if (c.hasNextMediaItem()) {
-                c.seekToNextMediaItem()
-                c.prepare()
-                c.play()
-            }
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isPlaying) flowEngine.event(com.glow.player.flow.FlowTrigger.PLAY_START)
-            if (!isPlaying) {
-                saveResume()
-                flushListening()
-            }
+            if (!isPlaying) flushListening()
         }
     }
 
     init {
-        viewModelScope.launch { store.load() }
+        ListenLog.uiAlive = true
+        viewModelScope.launch {
+            store.load()
+            // Что прослушано, пока интерфейс был закрыт, а музыка играла.
+            val pending = withContext(Dispatchers.IO) { ListenLog.take(app) }
+            store.mergeHistory(pending.plays.map { (id, at) -> PlayEvent(id, at) })
+            store.mergeListening(pending.listening)
+        }
+        // 2.3.2: таймер сна живёт в службе — здесь только показываем.
+        viewModelScope.launch {
+            SleepTimer.state.collect { t ->
+                _player.update { it.copy(sleepAt = t.at, sleepLabel = if (t.tracksLeft > 0) sleepLabelFor(t.tracksLeft) else null) }
+            }
+        }
+        viewModelScope.launch { PlaybackMessages.flow.collect { _messages.tryEmit(it) } }
+        // Будильник собрал свою очередь — прошлые радио, волна и плейлист к ней не относятся.
+        viewModelScope.launch {
+            alarmRinging.collect { on ->
+                if (on) {
+                    pinned.clear()
+                    radio = false
+                    ymWave = null
+                    _ymWaveOn.value = false
+                    closedQueue = false
+                    closedSource = null
+                    _playlistQueue.value = false
+                }
+            }
+        }
         viewModelScope.launch { positions.load() }
         // Виджет плейлистов обновляется вместе с плейлистами.
         viewModelScope.launch {
@@ -485,7 +506,6 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         // Автообновление: скачал или удалил трек — медиатека обновится сама.
         mediaObserver = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
             override fun onChange(selfChange: Boolean) {
-                if (allTracks.value.isEmpty()) return
                 // Пока файлы копируются, MediaStore шлёт десятки уведомлений — ждём, когда всё утихнет.
                 rescanJob?.cancel()
                 rescanJob = viewModelScope.launch {
@@ -516,6 +536,13 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
             val c = MediaController.Builder(app, token).buildAsync().await()
             controller = c
             c.addListener(listener)
+            c.currentMediaItem?.mediaId?.let { id ->
+                currentMediaId = id.toLongOrNull()
+                if (id == ListenLog.mediaId) {
+                    listenedForCurrent = ListenLog.listened
+                    countedCurrent = ListenLog.counted
+                }
+            }
             sync()
             restoreIfNeeded()
             settingsRepo.settings.first().let { st ->
@@ -537,7 +564,6 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
                     checkAB(c)
                     if (tick % 5 == 0) rememberLongPosition(c)
                     if (++tick % 25 == 0) {
-                        saveResume()
                         flushListening()
                         viewModelScope.launch { positions.flushResume() }
                     }
@@ -617,10 +643,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
                 val raw = runCatching { repo.loadTracks() }.getOrNull() ?: return@withContext null
                 val list = withCue(raw)
                 val old = allTracks.value
-                val same = list.size == old.size && list.indices.all {
-                    list[it].id == old[it].id && list[it].title == old[it].title && list[it].durationMs == old[it].durationMs
-                }
-                if (same) return@withContext null
+                if (list == old) return@withContext null
                 val tags = store.tags.value
                 val map = list.map { t -> tags[t.id]?.applyTo(t) ?: t }.associateBy { it.id.toString() }
                 ReloadResult(raw, list, old.size, map)
@@ -687,11 +710,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         val c = controller ?: return
         if (list.isEmpty()) return
         if (c.mediaItemCount > 0) {
-            previousQueue = QueueSnapshot(
-                (0 until c.mediaItemCount).map { c.getMediaItemAt(it).mediaId },
-                c.currentMediaItemIndex,
-                c.currentPosition,
-            )
+            previousQueue = snapshot(c)
             _hasPreviousQueue.value = true
         }
         pinned.clear()
@@ -749,9 +768,41 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         if (tracks.isEmpty()) return
         if (c.mediaItemCount == 0) return play(tracks, 0)
         // Ставим сразу после закреплённых треков.
-        var at = c.currentMediaItemIndex + 1
-        while (at < c.mediaItemCount && c.getMediaItemAt(at).mediaId in pinned) at++
+        val at = lastPinned(c) + 1
+        if (c.shuffleModeEnabled && at == c.mediaItemCount) GlowShuffleOrder.insertAfter = at to tracks.size
         c.addMediaItems(at, tracks.map(::item))
+    }
+
+    /** Номер последнего закреплённого сразу за текущим (или самого текущего) — в том порядке, в котором играет. */
+    private fun lastPinned(c: MediaController): Int {
+        val tl = c.currentTimeline
+        var last = c.currentMediaItemIndex
+        while (true) {
+            val next = if (tl.isEmpty) C.INDEX_UNSET else tl.getNextWindowIndex(last, Player.REPEAT_MODE_OFF, c.shuffleModeEnabled)
+            if (next == C.INDEX_UNSET || c.getMediaItemAt(next).mediaId !in pinned) return last
+            last = next
+        }
+    }
+
+    /** Вся очередь в том порядке, в котором играет (номера в плеере). */
+    private fun playOrder(c: MediaController): List<Int> {
+        val tl = c.currentTimeline
+        if (tl.isEmpty) return emptyList()
+        val out = ArrayList<Int>(tl.windowCount)
+        var i = tl.getFirstWindowIndex(c.shuffleModeEnabled)
+        while (i != C.INDEX_UNSET && out.size < tl.windowCount) {
+            out += i
+            i = tl.getNextWindowIndex(i, Player.REPEAT_MODE_OFF, c.shuffleModeEnabled)
+        }
+        return out
+    }
+
+    /** При перемешивании двигаем трек внутри перемешанного порядка: сам режим не выключаем. */
+    private fun moveInShuffle(c: MediaController, index: Int, after: Int) {
+        val order = playOrder(c).toMutableList()
+        if (index == after || !order.remove(index)) return
+        order.add(order.indexOf(after) + 1, index)
+        ServiceBridge.shuffleOrder?.invoke(order.toIntArray())
     }
 
     // ---------- Очередь: закрепление, возврат, история ----------
@@ -762,10 +813,11 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         val id = entry.track.id.toString()
         if (id in pinned) {
             pinned.remove(id)
+        } else if (c.shuffleModeEnabled) {
+            moveInShuffle(c, entry.index, lastPinned(c))
+            pinned += id
         } else {
-            c.shuffleModeEnabled = false
-            var target = c.currentMediaItemIndex + 1
-            while (target < c.mediaItemCount && c.getMediaItemAt(target).mediaId in pinned) target++
+            val target = lastPinned(c) + 1
             val from = entry.index
             if (from != target) c.moveMediaItem(from, if (from < target) target - 1 else target)
             pinned += id
@@ -785,12 +837,17 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         val snap = previousQueue ?: return
         val list = snap.ids.mapNotNull { byId[it] }
         if (list.isEmpty()) return
-        val cur = (0 until c.mediaItemCount).map { c.getMediaItemAt(it).mediaId }
-        previousQueue = QueueSnapshot(cur, c.currentMediaItemIndex, c.currentPosition).takeIf { cur.isNotEmpty() }
+        previousQueue = snapshot(c).takeIf { it.ids.isNotEmpty() }
         _hasPreviousQueue.value = previousQueue != null
         pinned.clear()
-        val idx = list.indexOfFirst { it.id.toString() == snap.ids.getOrNull(snap.index) }.coerceAtLeast(0)
-        c.setMediaItems(list.map(::item), idx, snap.position)
+        radio = snap.radio
+        closedQueue = snap.closed
+        closedSource = snap.source
+        _playlistQueue.value = snap.closed && snap.source != null
+        ymWave = snap.wave
+        _ymWaveOn.value = snap.wave != null
+        val (idx, pos) = ResumeStore.place(ResumeStore.Saved(snap.ids, snap.index, snap.position, false, 0, snap.closed)) { it in byId }
+        c.setMediaItems(list.map(::item), idx, pos)
         c.prepare()
         c.play()
     }
@@ -835,11 +892,20 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun next() {
-        controller?.seekToNext()
+        val c = controller ?: return
+        c.seekToNext()
+        wake(c)
     }
 
     fun previous() {
-        controller?.seekToPrevious()
+        val c = controller ?: return
+        c.seekToPrevious()
+        wake(c)
+    }
+
+    /** После ошибки плеер стоит: без подготовки он не откроет и следующий трек. */
+    private fun wake(c: MediaController) {
+        if (c.playbackState == Player.STATE_IDLE && c.mediaItemCount > 0) c.prepare()
     }
 
     fun seekTo(fraction: Float) {
@@ -866,6 +932,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     fun playQueueItem(index: Int) {
         val c = controller ?: return
         c.seekTo(index, 0L)
+        wake(c)
         c.play()
     }
 
@@ -898,7 +965,9 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         val entries = _player.value.upNext
         if (from !in entries.indices || to !in entries.indices || from == to) return
         if (c.shuffleModeEnabled) {
-            c.shuffleModeEnabled = false
+            // Вниз — встаёт за тем, на чьё место перетащили; вверх — перед ним, то есть за его предыдущим.
+            val after = if (from < to) entries[to].index else entries.getOrNull(to - 1)?.index ?: c.currentMediaItemIndex
+            moveInShuffle(c, entries[from].index, after)
             return
         }
         c.moveMediaItem(entries[from].index, entries[to].index)
@@ -1244,19 +1313,24 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
                     .onFailure { failed++; com.glow.player.data.Diag.log("tags", "${t.fileName}: ${it.message}") }
             }
             if (prepared.isEmpty()) { _messages.tryEmit("Эти форматы не получилось изменить"); return@launch }
+            val written = HashSet<Long>()
             val commit: suspend (Boolean) -> Unit = { granted ->
                 if (!granted) _messages.tryEmit("Файлы не изменены")
                 else {
-                    var ok = 0
-                    prepared.forEach { (t, f) ->
+                    prepared.filter { it.first.id !in written }.forEach { (t, f) ->
                         runCatching { com.glow.player.data.TagWriter.commit(app, t.uri, f) }
                             .onSuccess {
-                                ok++
+                                written += t.id
                                 store.setTags(t.id, null)
                                 runCatching { app.contentResolver.notifyChange(t.uri, null) }
                             }
-                            .onFailure { com.glow.player.data.Diag.log("tags", "запись ${t.fileName}: ${it.message}") }
+                            .onFailure {
+                                // Android 10 спрашивает о каждом файле отдельно — отдаём вопрос дальше.
+                                if (needsConsent(it)) throw it
+                                com.glow.player.data.Diag.log("tags", "запись ${t.fileName}: ${it.message}")
+                            }
                     }
+                    val ok = written.size
                     if (coverFile != null) com.glow.player.data.Artwork.invalidate(prepared.map { it.first.id })
                     _messages.tryEmit(
                         if (prepared.size == 1 && ok == 1) "Теги записаны в файл"
@@ -1277,13 +1351,21 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
             val req = if (write) MediaStore.createWriteRequest(app.contentResolver, uris) else MediaStore.createDeleteRequest(app.contentResolver, uris)
             writeRequests.tryEmit(req.intentSender)
         } else {
-            try {
-                action(true)
-            } catch (e: SecurityException) {
-                val rse = if (Build.VERSION.SDK_INT >= 29) e as? android.app.RecoverableSecurityException else null
-                if (rse != null) { pendingAction = action; writeRequests.tryEmit(rse.userAction.actionIntent.intentSender) }
-                else _messages.tryEmit("Android не дал изменить файл")
-            }
+            runFileAction(action, true)
+        }
+    }
+
+    /** Android 10: доступ к чужому файлу спрашивают отдельно для каждого файла. */
+    private fun needsConsent(e: Throwable) = Build.VERSION.SDK_INT == 29 && e is android.app.RecoverableSecurityException
+
+    private suspend fun runFileAction(action: suspend (Boolean) -> Unit, granted: Boolean) {
+        try {
+            action(granted)
+        } catch (e: SecurityException) {
+            if (needsConsent(e) && Build.VERSION.SDK_INT >= 29) {
+                pendingAction = action
+                writeRequests.tryEmit((e as android.app.RecoverableSecurityException).userAction.actionIntent.intentSender)
+            } else _messages.tryEmit("Android не дал изменить файл")
         }
     }
 
@@ -1291,7 +1373,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     fun onWritePermission(granted: Boolean) {
         val a = pendingAction ?: return
         pendingAction = null
-        viewModelScope.launch { runCatching { a(granted) }.onFailure { _messages.tryEmit("Не получилось изменить файлы") } }
+        viewModelScope.launch { runCatching { runFileAction(a, granted) }.onFailure { _messages.tryEmit("Не получилось изменить файлы") } }
     }
 
     fun resetTags(track: Track) {
@@ -1324,41 +1406,11 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     // ---------- Таймер сна ----------
 
-    /** Таймер по времени: последние 30 секунд музыка плавно затихает. */
-    fun setSleepTimer(minutes: Int?) {
-        sleepJob?.cancel()
-        sleepJob = null
-        sleepMode = SleepMode.TIME
-        controller?.volume = 1f
-        if (minutes == null || minutes <= 0) {
-            _player.update { it.copy(sleepAt = null, sleepLabel = null) }
-            return
-        }
-        val total = minutes * 60_000L
-        val at = System.currentTimeMillis() + total
-        _player.update { it.copy(sleepAt = at, sleepLabel = null) }
-        sleepJob = viewModelScope.launch {
-            val fade = 30_000L.coerceAtMost(total / 2)
-            delay(total - fade)
-            val steps = 60
-            for (i in 1..steps) {
-                controller?.volume = 1f - i / steps.toFloat()
-                delay(fade / steps)
-            }
-            controller?.pause()
-            controller?.volume = 1f
-            _player.update { it.copy(sleepAt = null, sleepLabel = null) }
-        }
-    }
+    /** Таймер по времени: последние 30 секунд музыка плавно затихает. Считает и останавливает служба. */
+    fun setSleepTimer(minutes: Int?) = SleepTimer.minutes(minutes)
 
     /** Остановиться в конце текущего трека или через N треков. */
-    fun setSleepAfterTracks(count: Int) {
-        sleepJob?.cancel()
-        sleepJob = null
-        sleepMode = if (count <= 1) SleepMode.END_OF_TRACK else SleepMode.AFTER_TRACKS
-        sleepTracksLeft = count.coerceAtLeast(1)
-        _player.update { it.copy(sleepAt = null, sleepLabel = sleepLabelFor(sleepTracksLeft)) }
-    }
+    fun setSleepAfterTracks(count: Int) = SleepTimer.afterTracks(count)
 
     private fun sleepLabelFor(left: Int) = if (left <= 1) "до конца трека" else "ещё ${tracksWordShort(left)}"
     private fun tracksWordShort(n: Int): String {
@@ -1368,21 +1420,6 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
             m10 == 1 && m100 != 11 -> "трек"
             m10 in 2..4 && m100 !in 12..14 -> "трека"
             else -> "треков"
-        }
-    }
-
-    private fun handleSleepOnTransition(reason: Int) {
-        if (_player.value.sleepLabel == null) return
-        if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) return
-        sleepTracksLeft--
-        if (sleepTracksLeft <= 0) {
-            val c = controller ?: return
-            c.pause()
-            // Возвращаемся к началу трека, который не успел начаться.
-            c.seekTo(0L)
-            _player.update { it.copy(sleepLabel = null) }
-        } else {
-            _player.update { it.copy(sleepLabel = sleepLabelFor(sleepTracksLeft)) }
         }
     }
 
@@ -1512,7 +1549,18 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
                     withContext(Dispatchers.IO) { list.forEach { t -> app.contentResolver.delete(t.uri, null, null) } }
                 }
                 // Перенос плейлистов, истории и оценок на копию, которая осталась.
-                keepFor.forEach { (gone, keep) -> runCatching { store.remap(gone, keep) } }
+                keepFor.forEach { (gone, keep) ->
+                    runCatching {
+                        store.remap(gone, keep)
+                        val stars = maxOf(ratings.value[gone] ?: 0, ratings.value[keep] ?: 0)
+                        ratingStore.remove(gone)
+                        if (stars > 0) ratingStore.set(keep, stars)
+                    }
+                }
+                if (keepFor.isNotEmpty()) updateSettings { s ->
+                    val moved = keepFor.filterKeys { it.toString() in s.favorites }
+                    s.copy(favorites = s.favorites - moved.keys.map { it.toString() }.toSet() + moved.values.map { it.toString() })
+                }
                 // Удалённые насовсем: убрать из очереди, плейлистов, оценок и избранного,
                 // чтобы они не всплыли в «Пропавших файлах».
                 val gone = list.map { it.id }.toHashSet()
@@ -1599,7 +1647,8 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
                     UpdateInfo(version, top.optString("body"), top.optString("html_url"), apk, entries)
                 }.onFailure { com.glow.player.data.Diag.log("update", it.message ?: "ошибка") }.getOrNull()
             }
-            updateLook { it.copy(lastUpdateCheck = System.currentTimeMillis()) }
+            // Не вышло само (нет сети) — попробуем при следующем запуске, а не через три дня.
+            if (info != null || manual) updateLook { it.copy(lastUpdateCheck = System.currentTimeMillis()) }
             when {
                 info == null -> if (manual) _messages.tryEmit(error ?: "Не получилось проверить обновления — нет интернета?")
                 newer(info.version, appVersion) -> {
@@ -2086,8 +2135,11 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     /** Отправить текущую очередь на ТВ/колонку; на телефоне — пауза. */
     fun castTo(device: com.glow.player.cast.CastDevice) {
         val c = controller
-        val list = queueTracks().ifEmpty { tracks.value }
-        val i = c?.currentMediaItemIndex?.coerceAtLeast(0) ?: 0
+        // Порядок тот же, в котором играет телефон (и при перемешивании); треки, которых уже нет, пропускаем.
+        val order = c?.let { cc -> playOrder(cc).filter { byId[cc.getMediaItemAt(it).mediaId] != null } }.orEmpty()
+        castOrder = order
+        val list = if (c == null || order.isEmpty()) tracks.value else order.mapNotNull { byId[c.getMediaItemAt(it).mediaId] }
+        val i = order.indexOf(c?.currentMediaItemIndex ?: -1).coerceAtLeast(0)
         val pos = c?.currentPosition ?: 0L
         c?.pause()
         cast.play(device, list, i, pos)
@@ -2099,9 +2151,13 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         val (i, pos) = cast.stop()
         if (!_lanSync.value && !_syncOn.value) lanServer.stop()
         val c = controller ?: return
-        if (i in 0 until c.mediaItemCount) c.seekTo(i, pos)
+        castOrder.getOrNull(i)?.takeIf { it in 0 until c.mediaItemCount }?.let { c.seekTo(it, pos) }
+        wake(c)
         if (resumeHere) c.play()
     }
+
+    /** Что ушло на ТВ: номер в списке трансляции → номер в очереди плеера. */
+    private var castOrder: List<Int> = emptyList()
 
     /** Текущая очередь (вместе с играющим треком) в виде списка треков. */
     fun queueTracks(): List<Track> {
@@ -2349,6 +2405,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             // Длительность становится известна чуть позже перехода.
             delay(350)
+            if (c.currentMediaItem?.mediaId != id.toString()) return@launch // уже переключили дальше
             val dur = c.duration
             if (dur >= longTrackMs && saved in 10_000L until dur - 30_000L && c.currentPosition < 5_000L) {
                 c.seekTo(saved)
@@ -2382,6 +2439,12 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             var waited = 0
             while (controller == null && waited < 60) {
+                kotlinx.coroutines.delay(100)
+                waited++
+            }
+            // Glow только что запустился: медиатека ещё читается, а нам нужна папка этого файла.
+            waited = 0
+            while (tracks.value.isEmpty() && waited < 30) {
                 kotlinx.coroutines.delay(100)
                 waited++
             }
@@ -2446,52 +2509,18 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { AlarmScheduler.schedule(app, settingsRepo.settings.first()) }
     }
 
-    fun alarmTracks(s: AppSettings): List<Track> {
-        val all = tracks.value
-        val fav = all.filter { it.id.toString() in s.favorites }
-        return when {
-            s.alarmSource == "fav" -> fav
-            s.alarmSource.isNotBlank() -> store.playlists.value.firstOrNull { it.id == s.alarmSource }?.let { tracksByIds(it.trackIds) } ?: fav
-            else -> com.glow.player.data.Insights.timeMix(history.value, all.associateBy { it.id }, com.glow.player.data.TimeSlot.MORNING)
-        }.ifEmpty { fav }.ifEmpty { all }
-    }
-
-    /** Будильник сработал: играем с плавным нарастанием, следующий ставим сразу. */
+    /** Окно открыли по будильнику. Обычно музыку уже включила служба; если нет — включаем отсюда. */
     fun startAlarm() {
-        if (_alarmRinging.value) return
-        _alarmRinging.value = true
-        alarmJob?.cancel()
-        alarmJob = viewModelScope.launch {
-            val s = settingsRepo.settings.first()
-            AlarmScheduler.schedule(app, s)
-            var c = controller
-            var wait = 0
-            while ((c == null || tracks.value.isEmpty()) && wait < 40) {
-                delay(250)
-                c = controller
-                wait++
-            }
-            c ?: return@launch
-            val list = alarmTracks(s)
-            if (list.isEmpty()) return@launch
-            c.volume = 0f
-            play(smartOrder(list), 0)
-            val steps = (s.alarmRampSec.coerceAtLeast(5) * 1000L / 250L).toInt()
-            for (i in 1..steps) {
-                delay(250)
-                c.volume = (i.toFloat() / steps).let { it * it }
-            }
-            c.volume = 1f
+        viewModelScope.launch {
+            waitController()
+            val ok = AlarmState.start?.invoke() ?: false
+            if (!ok) com.glow.player.alarm.AlarmNotice.cancel(app)
         }
     }
 
     fun stopAlarm(snooze: Boolean = false) {
-        alarmJob?.cancel()
-        _alarmRinging.value = false
-        controller?.let {
-            it.pause()
-            it.volume = 1f
-        }
+        com.glow.player.alarm.AlarmNotice.cancel(app)
+        AlarmState.stop?.invoke()
         if (snooze) {
             AlarmScheduler.snooze(app, 10)
             _messages.tryEmit("Разбужу через 10 минут")
@@ -2519,7 +2548,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun exportBackup(uri: Uri) {
         viewModelScope.launch {
-            saveResume()
+            controller?.let { ResumeStore.save(app, it) }
             flushListening()
             _messages.tryEmit(if (Backup.export(app, uri)) "Копия сохранена" else "Не получилось сохранить копию")
         }
@@ -2679,6 +2708,11 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     /** 2.1: кнопка «Добавить ещё» в очереди — похожие треки сразу, без ожидания конца. */
     fun addMoreSimilar() {
         val before = controller?.mediaItemCount ?: return
+        if (ymWave != null) {
+            controller?.let { ymExtend(it, force = true) }
+            _messages.tryEmit("Добавляю треки из волны")
+            return
+        }
         extendQueue(force = true)
         val added = (controller?.mediaItemCount ?: before) - before
         _messages.tryEmit(if (added > 0) "Добавлено похожих: $added" else "Похожих треков больше нет")
@@ -2829,56 +2863,24 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         return out
     }
 
-    /** Подпись очереди: если не изменилась — список заново не пишем. */
-    private var savedQueueSig = ""
-    private val queueFile get() = java.io.File(app.filesDir, "resume_queue.txt")
-
-    private fun saveResume() {
-        val c = controller ?: return
-        if (c.mediaItemCount == 0) return
-        // Раньше весь список очереди (тысячи id) писался в настройки каждые 5 секунд —
-        // отсюда рывки при прокрутке и подвисание при закрытии. Теперь — только при изменении и в фоне.
-        val n = c.mediaItemCount
-        val sig = "$n:${c.getMediaItemAt(0).mediaId}:${c.getMediaItemAt(n / 2).mediaId}:${c.getMediaItemAt(n - 1).mediaId}"
-        if (sig != savedQueueSig) {
-            savedQueueSig = sig
-            val ids = (0 until n).joinToString(",") { c.getMediaItemAt(it).mediaId }
-            viewModelScope.launch(Dispatchers.IO) {
-                runCatching {
-                    val tmp = java.io.File(app.filesDir, "resume_queue.tmp")
-                    tmp.writeText(ids)
-                    tmp.renameTo(queueFile)
-                }
-            }
-        }
-        resume.edit()
-            .remove("ids")
-            .putInt("index", c.currentMediaItemIndex)
-            .putLong("position", c.currentPosition)
-            .putBoolean("shuffle", c.shuffleModeEnabled)
-            .putBoolean("closed", closedQueue)
-            .putInt("repeat", c.repeatMode)
-            .apply()
-    }
-
     /** Восстанавливаем очередь и место прослушивания после перезапуска приложения. */
     private suspend fun restoreIfNeeded() {
         val c = controller ?: return
         if (restored || byId.isEmpty()) return
         restored = true
         if (c.mediaItemCount > 0) return
-        val raw = withContext(Dispatchers.IO) { runCatching { queueFile.readText() }.getOrNull() } ?: resume.getString("ids", null)
-        val ids = raw?.split(',')?.filter { it.isNotBlank() } ?: return
-        val tracks = ids.mapNotNull { byId[it] }
+        val saved = ResumeStore.load(app) ?: return
+        val tracks = saved.ids.mapNotNull { byId[it] }
         if (tracks.isEmpty()) return
-        val savedId = ids.getOrNull(resume.getInt("index", 0))
-        val index = tracks.indexOfFirst { it.id.toString() == savedId }.takeIf { it >= 0 } ?: 0
+        val (index, position) = ResumeStore.place(saved) { it in byId }
         // Тысячи элементов очереди собираем в фоне — запуск не подвисает.
         val items = withContext(Dispatchers.Default) { tracks.map(::item) }
-        c.setMediaItems(items, index, resume.getLong("position", 0L))
-        c.shuffleModeEnabled = resume.getBoolean("shuffle", false)
-        closedQueue = resume.getBoolean("closed", false)
-        c.repeatMode = resume.getInt("repeat", Player.REPEAT_MODE_OFF)
+        // Пока собирали, музыку уже могли включить (виджет, будильник, «Открыть с помощью Glow»).
+        if (c.mediaItemCount > 0) return
+        c.shuffleModeEnabled = saved.shuffle
+        c.repeatMode = saved.repeat
+        closedQueue = saved.closed
+        c.setMediaItems(items, index, position)
         c.prepare()
     }
 
@@ -2948,7 +2950,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     fun exportFlow(uri: android.net.Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             val ok = runCatching {
-                app.contentResolver.openOutputStream(uri)?.use { it.write(com.glow.player.flow.FlowStore.encode(flowStore.rules.value, flowStore.graphs.value).toByteArray()) }
+                app.contentResolver.openOutputStream(uri, "wt")?.use { it.write(com.glow.player.flow.FlowStore.encode(flowStore.rules.value, flowStore.graphs.value).toByteArray()) }
             }.isSuccess
             _messages.tryEmit(if (ok) "Glow Flow сохранён в файл" else "Не получилось сохранить файл")
         }
@@ -3081,8 +3083,10 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         flowEngine.stop()
         mediaObserver?.let { runCatching { app.contentResolver.unregisterContentObserver(it) } }
-        saveResume()
         flushListening()
+        // Музыка играет дальше: счёт текущего трека продолжит служба.
+        ListenLog.handOff(controller?.currentMediaItem?.mediaId, listenedForCurrent, countedCurrent)
+        ListenLog.uiAlive = false
         controller?.let { rememberLongPosition(it) }
         kotlinx.coroutines.runBlocking { positions.flushResume() }
         controller?.removeListener(listener)
@@ -3343,9 +3347,9 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     /** Конец очереди волны близко — подгружаем следующую партию. */
-    private fun ymExtend(c: MediaController) {
+    private fun ymExtend(c: MediaController, force: Boolean = false) {
         val w = ymWave ?: return
-        if (w.loading || c.currentMediaItemIndex < c.mediaItemCount - 2) return
+        if (w.loading || (!force && c.currentMediaItemIndex < c.mediaItemCount - 2)) return
         w.loading = true
         val y = com.glow.player.data.Yandex
         val queue = (maxOf(0, c.mediaItemCount - 20) until c.mediaItemCount)

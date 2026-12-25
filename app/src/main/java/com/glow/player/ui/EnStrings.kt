@@ -1621,6 +1621,9 @@ internal object EnStrings {
     }
 
     private fun partVideo(m: HashMap<String, String>) {
+        m["будильник glow"] = "Glow alarm"
+        m["не получилось воспроизвести «#»"] = "Couldn't play «#»"
+        m["добавляю треки из волны"] = "Adding tracks from the wave"
         m["видео"] = "Videos"
         m["нужен доступ к видео на телефоне"] = "Access to videos on the phone is needed"
         m["ищу видео…"] = "Looking for videos…"

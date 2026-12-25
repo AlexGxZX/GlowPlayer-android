@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.collectLatest
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.glow.player.MainViewModel
 import com.glow.player.SmartKind
@@ -346,10 +347,11 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
     // Короткие сообщения («Новых треков: 3», «Пропускаю битый файл»).
     var toast by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
-        vm.messages.collect { msg ->
+        // Новое сообщение сразу сменяет прошлое, а не ждёт своей очереди по три секунды.
+        vm.messages.collectLatest { msg ->
             toast = msg
             kotlinx.coroutines.delay(3000)
-            if (toast == msg) toast = null
+            toast = null
         }
     }
 
@@ -387,6 +389,15 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
     val currentOutput by vm.currentOutput.collectAsStateWithLifecycle()
     val bookmarks by vm.bookmarks.collectAsStateWithLifecycle()
     val alarmRinging by vm.alarmRinging.collectAsStateWithLifecycle()
+    // Будильник выключили — Glow больше не показывается поверх экрана блокировки.
+    var wasRinging by remember { mutableStateOf(false) }
+    LaunchedEffect(alarmRinging) {
+        if (wasRinging && !alarmRinging && Build.VERSION.SDK_INT >= 27) (context as? android.app.Activity)?.apply {
+            setShowWhenLocked(false)
+            setTurnScreenOn(false)
+        }
+        wasRinging = alarmRinging
+    }
     val profileNames by vm.profileNames.collectAsStateWithLifecycle()
 
     val autoEqPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -443,7 +454,8 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
 
     // Будильник переставляется при каждом изменении его настроек.
     LaunchedEffect(settings.alarmEnabled, settings.alarmHour, settings.alarmMinute, settings.alarmDays) {
-        com.glow.player.alarm.AlarmScheduler.schedule(context, settings)
+        // По сохранённым настройкам: в первый миг после запуска здесь ещё значения по умолчанию — будильник выключен.
+        vm.scheduleAlarm()
     }
 
     // Интенты извне: будильник, «Окей, Google, включи…», виджеты.

@@ -294,6 +294,8 @@ object VideoEngine {
             .build()
         applyLanguages(context)
         val start = if (resume) savedPosition(context, item.id) else 0L
+        // «Играть вместе с другими» фокус не делит — свою музыку останавливаем сами.
+        ServiceBridge.pauseMusic?.invoke()
         p.setMediaItem(media, start)
         p.setPlaybackSpeed(1f)
         p.prepare()
@@ -318,6 +320,7 @@ object VideoEngine {
         val p = player ?: return
         if (p.isPlaying) p.pause() else {
             if (p.playbackState == Player.STATE_ENDED) p.seekTo(0)
+            if (p.playbackState == Player.STATE_IDLE) p.prepare() // после ошибки
             p.play()
         }
     }

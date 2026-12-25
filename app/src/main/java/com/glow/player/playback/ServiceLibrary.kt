@@ -29,11 +29,38 @@ class ServiceLibrary(private val context: Context) {
         cache?.takeIf { now - loadedAt < 10 * 60_000L } ?: run {
             store.load()
             val tags = store.tags.value
-            val list = runCatching { repo.loadTracks() }.getOrDefault(emptyList()).map { t -> tags[t.id]?.applyTo(t) ?: t }
+            // 2.3.2: исключённые папки и «Отложенные» не попадают и сюда — как в самом приложении.
+            val excluded = runCatching { SettingsRepository(context).settings.first().excludedFolders }.getOrDefault(emptySet())
+            com.glow.player.net.Shelf.load(context)
+            val shelf = com.glow.player.net.Shelf.keys.value
+            val list = runCatching { repo.loadTracks() }.getOrDefault(emptyList())
+                .filter { t -> excluded.none { ex -> t.folderPath == ex || t.folderPath.startsWith("$ex/") } }
+                .filterNot { com.glow.player.net.Shelf.key(it.fileName, it.sizeBytes) in shelf }
+                .map { t -> tags[t.id]?.applyTo(t) ?: t }
             cache = list
             loadedAt = now
             list
         }
+    }
+
+    /** Музыка будильника: избранное, плейлист или утренний микс; пусто — избранное, потом всё. Без одинаковых исполнителей подряд. */
+    suspend fun alarmTracks(s: com.glow.player.data.AppSettings): List<Track> {
+        val all = tracks()
+        store.load()
+        val byId = all.associateBy { it.id }
+        val fav = all.filter { it.id.toString() in s.favorites }
+        val list = when {
+            s.alarmSource == "fav" -> fav
+            s.alarmSource.isNotBlank() -> store.playlists.value.firstOrNull { it.id == s.alarmSource }?.trackIds?.mapNotNull { byId[it] } ?: fav
+            else -> com.glow.player.data.Insights.timeMix(store.history.value, byId, com.glow.player.data.TimeSlot.MORNING)
+        }.ifEmpty { fav }.ifEmpty { all }
+        val pool = list.shuffled().toMutableList()
+        val out = ArrayList<Track>(pool.size)
+        while (pool.isNotEmpty() && out.size < 500) {
+            val last = out.lastOrNull()?.artist
+            out += pool.removeAt(pool.indexOfFirst { it.artist != last }.coerceAtLeast(0))
+        }
+        return out
     }
 
     fun playable(t: Track): MediaItem {

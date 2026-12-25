@@ -100,7 +100,7 @@ object Artwork {
             bitmaps.put(key, bitmap)
             // Встроенную обложку запоминаем и для всего альбома.
             if (!isCustom && sharesAlbum(track)) bitmaps.put(albumKey(track, size), bitmap)
-        } else missing.add(key)
+        } else if (!Yandex.isYm(track.id)) missing.add(key) // у Яндекса нет обложки, только пока нет сети
         bitmap
     }
 
@@ -154,7 +154,8 @@ object Artwork {
     fun invalidate(ids: Collection<Long>) {
         customIds.addAll(ids)
         val prefixes = ids.map { "$it:" }
-        bitmaps.snapshot().keys.filter { k -> prefixes.any { k.startsWith(it) } }.forEach { bitmaps.remove(it) }
+        // Общие обложки альбомов («a…») тоже: обложку могли записать в сам файл.
+        bitmaps.snapshot().keys.filter { k -> k.startsWith("a") || prefixes.any { k.startsWith(it) } }.forEach { bitmaps.remove(it) }
         synchronized(missing) { missing.clear() }
         noOwn.clear()
         ids.forEach { colors.remove(it) }

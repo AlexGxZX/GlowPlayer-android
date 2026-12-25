@@ -30,7 +30,10 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
-        handle(intent)
+        // Окно пересоздали или открыли из недавних: Android повторно отдаёт старый интент —
+        // будильник или «Открыть с помощью» не должны сработать второй раз.
+        val replay = savedInstanceState != null || (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+        if (!replay) handle(intent)
         // 2.3: видео в окне «картинка в картинке».
         com.glow.player.playback.VideoEngine.enterPip = { enterVideoPip() }
         addOnPictureInPictureModeChangedListener { info ->

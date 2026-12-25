@@ -28,7 +28,8 @@ object Backup {
     const val FILE_NAME = "Glow-backup.zip"
 
     /** Что не нужно класть в копию: кэши и временные файлы. */
-    private fun skip(f: File) = f.name.endsWith(".tmp") || f.path.contains("/cache/")
+    // 2.3.2: вход в Яндекс Музыку (токен) в копию не кладём — архив могут переслать или выложить.
+    private fun skip(f: File) = f.name.endsWith(".tmp") || f.name == "yandex.json" || f.path.contains("/cache/")
 
     suspend fun export(context: Context, uri: Uri): Boolean = withContext(Dispatchers.IO) {
         runCatching {
