@@ -604,9 +604,202 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private suspend fun withCue(raw: List<Track>): List<Track> {
         val folder = settings.value.cueFolder.ifBlank { settingsRepo.settings.first().cueFolder }
-        if (folder.isBlank()) return raw
+        // 2.4: концерты, разложенные по главам, — тоже отрезки одного файла.
+        val concerts = com.glow.player.data.Concerts.tracks(app)
+        if (folder.isBlank()) return raw + concerts
         val sheets = cueSheets ?: com.glow.player.data.Cue.scan(app, Uri.parse(folder)).also { cueSheets = it }
-        return com.glow.player.data.Cue.expand(raw, sheets)
+        return com.glow.player.data.Cue.expand(raw, sheets) + concerts
+    }
+
+    // ---------- 2.4: видео — клип к треку, концерт альбомом, видео с ПК ----------
+
+    private val _videos = MutableStateFlow<List<com.glow.player.playback.VideoItem>>(emptyList())
+    /** Видео телефона (пусто, пока нет доступа). */
+    val videos: StateFlow<List<com.glow.player.playback.VideoItem>> = _videos
+
+    fun refreshVideos(): kotlinx.coroutines.Job {
+        val permission = if (Build.VERSION.SDK_INT >= 33) android.Manifest.permission.READ_MEDIA_VIDEO else android.Manifest.permission.READ_EXTERNAL_STORAGE
+        if (app.checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED) return kotlinx.coroutines.Job().apply { complete() }
+        return viewModelScope.launch { _videos.value = com.glow.player.data.VideoLibrary.load(app) }
+    }
+
+    fun clipFor(track: Track): com.glow.player.playback.VideoItem? =
+        com.glow.player.data.VideoClips.find(track.title, track.artist, _videos.value)
+
+    /** Клип вместо песни: с того же места, а после него песня продолжится. */
+    fun openClip(track: Track): Boolean {
+        val clip = clipFor(track) ?: return false
+        val c = controller
+        val same = c?.currentMediaItem?.mediaId == track.id.toString()
+        // Полсекунды запаса: столько песня ещё играет, пока открывается видео.
+        val start = if (same && c != null) c.currentPosition + (if (c.isPlaying) 500 else 0) else 0L
+        com.glow.player.playback.VideoEngine.open(app, clip, startMs = start, clip = same)
+        return true
+    }
+
+    fun saveConcert(v: com.glow.player.playback.VideoItem, chapters: List<com.glow.player.data.Chapter>) {
+        viewModelScope.launch {
+            // Плеер знает длину точнее медиатеки.
+            val length = com.glow.player.playback.VideoEngine.state.value.durationMs.takeIf { it > 0 } ?: v.durationMs
+            val concert = com.glow.player.data.Concerts.of(v.copy(durationMs = length), chapters)
+            withContext(Dispatchers.IO) { com.glow.player.data.Concerts.put(app, concert) }
+            val ids = com.glow.player.data.Concerts.tracksOf(concert).map { it.id }
+            com.glow.player.data.VideoLibrary.coverUri(app, v)?.let { cover ->
+                if (CustomCovers.set(app, ids, cover)) _customCovers.update { it + ids }
+            }
+            _messages.tryEmit("Концерт сохранён альбомом: ${concert.chapters.size} песен")
+            reloadQuietly()
+        }
+    }
+
+    fun removeConcert(videoId: Long) {
+        viewModelScope.launch {
+            val ids = com.glow.player.data.Concerts.list.value.firstOrNull { it.videoId == videoId }?.let(com.glow.player.data.Concerts::tracksOf)?.map { it.id }.orEmpty()
+            withContext(Dispatchers.IO) { com.glow.player.data.Concerts.remove(app, videoId) }
+            CustomCovers.clear(app, ids)
+            _customCovers.update { it - ids.toSet() }
+            _messages.tryEmit("Альбом концерта убран, видео осталось")
+            reloadQuietly()
+        }
+    }
+
+    private val _pcVideos = MutableStateFlow<List<com.glow.player.net.PcVideo>>(emptyList())
+    val pcVideos: StateFlow<List<com.glow.player.net.PcVideo>> = _pcVideos
+
+    private val _pcHandoff = MutableStateFlow<com.glow.player.net.PcVideo?>(null)
+    /** На ПК нажали «Продолжить на телефоне». */
+    val pcHandoff: StateFlow<com.glow.player.net.PcVideo?> = _pcHandoff
+
+    /** Загрузка видео с ПК: id и доля. */
+    private val _pcVideoJob = MutableStateFlow<Pair<String, Float>?>(null)
+    val pcVideoJob: StateFlow<Pair<String, Float>?> = _pcVideoJob
+    @Volatile private var pcVideoAlive = false
+
+    fun refreshPcVideos(announce: Boolean = false) {
+        if (glowSync.peer.value == null) return
+        viewModelScope.launch {
+            val list = withContext(Dispatchers.IO) { runCatching { glowSync.pcVideos() }.getOrNull() } ?: return@launch
+            _pcVideos.value = list
+            val hand = list.filter { it.handoff > glowSync.seenHandoff }.maxByOrNull { it.handoff }
+            _pcHandoff.value = hand
+            if (announce && hand != null) _messages.tryEmit("С ПК: досмотреть «${hand.title}»")
+        }
+    }
+
+    fun dismissHandoff() {
+        _pcHandoff.value?.let { glowSync.seenHandoff = it.handoff }
+        _pcHandoff.value = null
+    }
+
+    /** То же видео уже лежит на телефоне: то же имя и размер. */
+    fun videoOnPhone(v: com.glow.player.net.PcVideo): com.glow.player.playback.VideoItem? =
+        _videos.value.firstOrNull { it.name.equals(v.name, true) && (v.size == 0L || it.sizeBytes == v.size) }
+
+    /** Открыть видео с ПК с того места, где остановились; если его нет на телефоне — сначала скачать. */
+    fun openPcVideo(v: com.glow.player.net.PcVideo, onReady: () -> Unit) {
+        videoOnPhone(v)?.let { local ->
+            dismissHandoff()
+            com.glow.player.playback.VideoEngine.open(app, local, startMs = v.posMs)
+            onReady()
+            return
+        }
+        if (_pcVideoJob.value != null) { _messages.tryEmit("Уже качается другое видео"); return }
+        pcVideoAlive = true
+        _pcVideoJob.value = v.id to 0f
+        viewModelScope.launch {
+            val r = withContext(Dispatchers.IO) {
+                runCatching {
+                    glowSync.fetchVideo(v, { pcVideoAlive }) { n ->
+                        val part = if (v.size > 0) n.toFloat() / v.size else 0f
+                        if (part - (_pcVideoJob.value?.second ?: 0f) >= 0.01f) _pcVideoJob.value = v.id to part
+                    }
+                }
+            }
+            _pcVideoJob.value = null
+            val uri = r.getOrNull()
+            if (uri == null) {
+                _messages.tryEmit(if (!pcVideoAlive) "Загрузка видео отменена" else r.exceptionOrNull()?.message ?: "Не получилось скачать видео")
+                return@launch
+            }
+            dismissHandoff()
+            val item = com.glow.player.playback.VideoItem(
+                id = android.content.ContentUris.parseId(uri), uri = uri, title = v.title, durationMs = v.durationMs,
+                sizeBytes = v.size, folder = "Glow", name = v.name,
+            )
+            com.glow.player.playback.VideoEngine.setSavedPosition(app, item.id, v.posMs)
+            refreshVideos()
+            _messages.tryEmit("«${v.title}» на телефоне — открой в разделе «Видео»")
+        }
+    }
+
+    fun cancelPcVideo() { pcVideoAlive = false }
+
+    /** «Продолжить на ПК»: ПК запомнит место, если такое видео у него есть. */
+    fun continueOnPc(v: com.glow.player.playback.VideoItem, posMs: Long) {
+        if (glowSync.peer.value == null) { _messages.tryEmit("Сначала соедини телефон с ПК: Настройки → Синхронизация"); return }
+        viewModelScope.launch {
+            val r = withContext(Dispatchers.IO) { runCatching { glowSync.sendVideoPos(v.name, v.sizeBytes, posMs) } }
+            _messages.tryEmit(
+                r.fold(
+                    { ok -> if (ok) "ПК продолжит с ${com.glow.player.ui.formatTime(posMs)}" else "На ПК нет такого видео" },
+                    { it.message ?: "ПК не отвечает" },
+                ),
+            )
+        }
+    }
+
+    private fun videoClosed(v: com.glow.player.playback.VideoItem, posMs: Long, clip: Boolean, playing: Boolean) {
+        if (clip) controller?.let { c ->
+            if (c.duration <= 0 || posMs < c.duration - 1_000) c.seekTo(posMs) else c.seekToNextMediaItem()
+            if (playing) c.play()
+        }
+        // Место просмотра — на ПК, если там есть это видео. Молча: сеть могла пропасть.
+        if (_pcVideos.value.any { it.name.equals(v.name, true) && (it.size == 0L || it.size == v.sizeBytes) }) {
+            viewModelScope.launch(Dispatchers.IO) { runCatching { glowSync.sendVideoPos(v.name, v.sizeBytes, posMs) } }
+        }
+    }
+
+    init {
+        com.glow.player.playback.VideoEngine.onClosed = ::videoClosed
+        com.glow.player.playback.VideoEngine.onFlow = { flowEngine.event(it) }
+        refreshVideos()
+    }
+
+    // ---------- 2.4: тема с ПК ----------
+
+    private val _pcTheme = MutableStateFlow<com.glow.player.data.CustomTheme?>(null)
+    /** ПК прислал новую тему — спросить, применить ли. */
+    val pcTheme: StateFlow<com.glow.player.data.CustomTheme?> = _pcTheme
+    private var pcThemeId = ""
+
+    private suspend fun checkPcTheme() {
+        val text = withContext(Dispatchers.IO) { glowSync.pcTheme() } ?: return
+        // id меняется при каждом сохранении на ПК: об одной и той же теме второй раз не спрашиваем.
+        val id = runCatching { org.json.JSONObject(text).optString("id") }.getOrNull().orEmpty()
+        if (id.isBlank() || id == glowSync.seenTheme) return
+        val t = com.glow.player.data.CustomTheme.parse(text) ?: return
+        pcThemeId = id
+        // Свой постоянный id: новая тема с ПК заменяет прошлую, а не копится в списке.
+        _pcTheme.value = t.copy(id = "pc")
+    }
+
+    fun answerPcTheme(apply: Boolean) {
+        val t = _pcTheme.value ?: return
+        _pcTheme.value = null
+        glowSync.seenTheme = pcThemeId
+        saveTheme(t, apply)
+        _messages.tryEmit(if (apply) "Тема «${t.name}» применена" else "Тема «${t.name}» лежит в «Своих темах»")
+    }
+
+    /** ПК сообщил, что у него есть новое, — забираем сразу, а не через 15 минут. */
+    private fun pcReady(kind: String) {
+        viewModelScope.launch {
+            when (kind) {
+                "theme" -> checkPcTheme()
+                "flow" -> withContext(Dispatchers.IO) { glowSync.pcFlow() }?.let { applyPcFlow(it); _messages.tryEmit("Схемы Glow Flow с ПК обновлены") }
+                "video" -> refreshPcVideos(announce = true)
+            }
+        }
     }
 
     fun setCueFolder(uri: Uri) {
@@ -1682,12 +1875,27 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
             val html = Regex("<content[^>]*>([\\s\\S]*?)</content>").find(e)?.groupValues?.get(1).orEmpty()
             Triple(version, page, atomText(html)) to tag
         }.toList().sortedWith { a, b -> if (newer(a.first.first, b.first.first)) -1 else if (newer(b.first.first, a.first.first)) 1 else 0 }
+            // 2.4: в ленте не видно, какой выпуск пробный. Это знает адрес /releases/latest: он ведёт на последний обычный.
+            .let { all -> latestStable(repo).let { stable -> if (stable == null) all else all.filterNot { newer(it.first.first, stable) } } }
         if (releases.isEmpty()) return null
         val (top, tag) = releases.first()
         val apk = "https://github.com/$repo/releases/download/$tag/Glow-${top.first}.apk"
         val entries = releases.filter { newer(it.first.first, appVersion) }.map { it.first.first to it.first.third.ifBlank { "Без описания" } }
         return UpdateInfo(top.first, top.third, top.second, apk, entries)
     }
+
+    /** Версия последнего обычного (не пробного) выпуска или null, если GitHub не ответил. */
+    private fun latestStable(repo: String): String? = runCatching {
+        val c = (java.net.URL("https://github.com/$repo/releases/latest").openConnection() as java.net.HttpURLConnection).apply {
+            connectTimeout = 8000; readTimeout = 10000
+            instanceFollowRedirects = false
+            setRequestProperty("User-Agent", "Glow/$appVersion")
+        }
+        val to = c.getHeaderField("Location").orEmpty()
+        c.disconnect()
+        java.net.URLDecoder.decode(to.substringAfter("/releases/tag/", ""), "UTF-8").trim().removePrefix("v").removePrefix("V")
+            .takeIf { it.isNotBlank() && it.first().isDigit() }
+    }.getOrNull()
 
     /** Текст из HTML ленты: заголовки → «## », пункты → «- », остальные теги убираются. */
     private fun atomText(escaped: String): String {
@@ -1848,6 +2056,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
                     n.first.toString()
                 }
             },
+            onPcReady = ::pcReady,
         )
     }
 
@@ -1902,6 +2111,8 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
                 val doc = syncDataExport()
                 val res = withContext(Dispatchers.IO) { glowSync.sendData(doc) }
                 applyPcFlow(withContext(Dispatchers.IO) { glowSync.pcFlow() })
+                checkPcTheme()
+                refreshPcVideos()
                 "Телефон: $mine. ПК: ${res.optString("message").ifBlank { "готово" }}"
             }.onSuccess { _messages.tryEmit(it) }
                 .onFailure { _messages.tryEmit("Не удалось обменяться данными: ${it.message}") }
@@ -2006,6 +2217,8 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
                 val (_, mine) = syncDataImport(remote)
                 withContext(Dispatchers.IO) { glowSync.sendData(syncDataExport()) }
                 applyPcFlow(withContext(Dispatchers.IO) { glowSync.pcFlow() })
+                checkPcTheme()
+                refreshPcVideos()
                 glowSync.lastData = now
                 if (mine != "нового нет") _messages.tryEmit("С ПК: $mine")
             }.onFailure { com.glow.player.data.Diag.log("sync", "фоновый обмен: ${it.message}") }
@@ -2960,8 +3173,10 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     internal suspend fun applyPcFlow(text: String?) {
         text ?: return
         val graphs = runCatching { com.glow.player.flow.FlowStore.parseGraphs(text) }.getOrNull() ?: return
-        val mine = flowStore.graphs.value.filter { it.src != "pc" }
-        flowStore.setGraphs(mine + graphs.map { it.copy(src = "pc") })
+        val (old, mine) = flowStore.graphs.value.partition { it.src == "pc" }
+        // 2.4: схему, выключенную на телефоне, обмен с ПК больше не включает обратно.
+        val off = old.filter { !it.enabled }.map { it.id }.toSet()
+        flowStore.setGraphs(mine + graphs.map { it.copy(src = "pc", enabled = it.enabled && it.id !in off) })
         flowChanged()
     }
 
@@ -2990,6 +3205,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     /** Одно действие Flow (общая часть правил и схем). */
     private suspend fun doFlowAction(action: com.glow.player.flow.FlowAction, arg: String) {
+        val video = com.glow.player.playback.VideoEngine
         when (action) {
             com.glow.player.flow.FlowAction.PLAY_PLAYLIST -> store.playlists.value.firstOrNull { it.id == arg || it.name.equals(arg.trim(), ignoreCase = true) }?.let { playPlaylist(it.id) }
             com.glow.player.flow.FlowAction.PLAY_SMART -> (runCatching { SmartKind.valueOf(arg) }.getOrNull() ?: SmartKind.entries.firstOrNull { it.title.equals(arg.trim(), ignoreCase = true) })
@@ -2998,7 +3214,14 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
             com.glow.player.flow.FlowAction.RESUME -> controller?.let { c ->
                 if (c.mediaItemCount > 0) { c.prepare(); c.play() }
             }
-            com.glow.player.flow.FlowAction.PAUSE -> controller?.pause()
+            com.glow.player.flow.FlowAction.PAUSE -> { controller?.pause(); video.pause() }
+            com.glow.player.flow.FlowAction.VIDEO_AUDIO_ONLY -> video.command(com.glow.player.playback.VideoCommand.AUDIO_ONLY)
+            com.glow.player.flow.FlowAction.VIDEO_PIP -> video.command(com.glow.player.playback.VideoCommand.PIP)
+            com.glow.player.flow.FlowAction.VIDEO_FULLSCREEN -> video.command(com.glow.player.playback.VideoCommand.FULLSCREEN)
+            com.glow.player.flow.FlowAction.VIDEO_DIALOG -> video.setDialog(app, true)
+            com.glow.player.flow.FlowAction.VIDEO_SPEED -> video.setSpeed((arg.trim().replace(',', '.').trimEnd('x', 'х', '×').toFloatOrNull() ?: 1f).coerceIn(0.5f, 3f))
+            // Слова — те же, что понимает ПК.
+            com.glow.player.flow.FlowAction.VIDEO_GLOW -> video.setGlow(app, if (Regex("выкл|off|нет").containsMatchIn(arg.lowercase())) 0 else if (Regex("мяг|soft").containsMatchIn(arg.lowercase())) 1 else 2)
             com.glow.player.flow.FlowAction.STYLE -> runCatching { com.glow.player.data.AppStyle.valueOf(arg) }.getOrNull()
                 ?.let { st -> updateSettings { it.copy(style = st, look = it.look.copy(themeId = "")) } }
             com.glow.player.flow.FlowAction.VOLUME -> arg.toIntOrNull()?.let { p ->
@@ -3066,7 +3289,9 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
                 from >= 0 && to >= 0 && (if (from <= to) now in from..to else now >= from || now <= to)
             }
             com.glow.player.flow.FlowCond.DAYS -> (arg.toIntOrNull() ?: 127) and (1 shl ((c.get(java.util.Calendar.DAY_OF_WEEK) + 5) % 7)) != 0
-            com.glow.player.flow.FlowCond.PLAYING -> controller?.isPlaying == true
+            com.glow.player.flow.FlowCond.PLAYING -> controller?.isPlaying == true || com.glow.player.playback.VideoEngine.state.value.playing
+            com.glow.player.flow.FlowCond.VIDEO_LONGER -> com.glow.player.playback.VideoEngine.state.value.let { it.item != null && maxOf(it.durationMs, it.item.durationMs) >= (arg.trim().replace(',', '.').toFloatOrNull() ?: 0f) * 60_000 }
+            com.glow.player.flow.FlowCond.VIDEO_CHAPTERS -> com.glow.player.playback.VideoEngine.state.value.chapters.size > 1
             com.glow.player.flow.FlowCond.CHARGING -> battery.isCharging
             com.glow.player.flow.FlowCond.HEADPHONES -> outs.any {
                 it.type in setOf(
@@ -3081,6 +3306,9 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        com.glow.player.playback.VideoEngine.onClosed = null
+        com.glow.player.playback.VideoEngine.onFlow = null
+        cancelPcVideo()
         flowEngine.stop()
         mediaObserver?.let { runCatching { app.contentResolver.unregisterContentObserver(it) } }
         flushListening()

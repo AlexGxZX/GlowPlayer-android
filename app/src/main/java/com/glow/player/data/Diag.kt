@@ -99,6 +99,8 @@ object Diag {
                     appendLine(deviceInfo(context))
                     if (extra.isNotBlank()) appendLine(extra)
                     appendLine()
+                    appendLine("--- скорость в этот запуск ---")
+                    appendLine(SpeedLog.summary())
                     synchronized(lines) { lines.forEach { appendLine(it) } }
                 }.toByteArray())
                 zip.closeEntry()
@@ -121,6 +123,7 @@ object Diag {
 
     fun clear() {
         synchronized(lines) { lines.clear() }
+        SpeedLog.reset()
         dir?.listFiles()?.forEach { it.delete() }
     }
 }

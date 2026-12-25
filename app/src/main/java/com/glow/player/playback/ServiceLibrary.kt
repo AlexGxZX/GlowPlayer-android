@@ -33,7 +33,7 @@ class ServiceLibrary(private val context: Context) {
             val excluded = runCatching { SettingsRepository(context).settings.first().excludedFolders }.getOrDefault(emptySet())
             com.glow.player.net.Shelf.load(context)
             val shelf = com.glow.player.net.Shelf.keys.value
-            val list = runCatching { repo.loadTracks() }.getOrDefault(emptyList())
+            val list = (runCatching { repo.loadTracks() }.getOrDefault(emptyList()) + com.glow.player.data.Concerts.tracks(context))
                 .filter { t -> excluded.none { ex -> t.folderPath == ex || t.folderPath.startsWith("$ex/") } }
                 .filterNot { com.glow.player.net.Shelf.key(it.fileName, it.sizeBytes) in shelf }
                 .map { t -> tags[t.id]?.applyTo(t) ?: t }

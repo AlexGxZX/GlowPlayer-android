@@ -360,6 +360,13 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
     val route = stack.last()
     // Для журнала подвисаний: на каком экране было.
     androidx.compose.runtime.SideEffect { com.glow.player.data.Diag.screen = route.toString().substringBefore('(').substringAfterLast('.') }
+    // 2.4: журнал скорости — когда после запуска показались треки.
+    LaunchedEffect(tracks.isNotEmpty()) {
+        if (tracks.isNotEmpty()) {
+            androidx.compose.runtime.withFrameNanos { }
+            com.glow.player.data.SpeedLog.libraryShown(tracks.size)
+        }
+    }
     // Широкий экран: медиатека и плеер рядом, отдельно плеер не открываем.
     val wide = settings.twoPane && androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 720
     fun go(r: Route) {
@@ -581,6 +588,8 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
             setAsSound = vm::setAsSound,
             share = vm::shareTrack,
             storyCard = { storyFor = it },
+            hasClip = { vm.clipFor(it) != null },
+            openClip = { if (vm.openClip(it) && stack.last() != Route.VideoR) stack.add(Route.VideoR) },
             deleteTracks = { deleteRequest = it },
             openEditor = { t -> if (stack.last() != Route.AudioEdit(t.id)) stack.add(Route.AudioEdit(t.id)) },
         )
@@ -676,6 +685,7 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
                                     onOpenFlow = { go(Route.FlowR) },
                                     onOpenYandex = { go(Route.YandexR) },
                                     onOpenVideos = { go(Route.Videos) },
+                                    onOpenVideo = { go(Route.VideoR) },
                                     selection = selection,
                                     onPickPlaylistFor = { pickFor = it },
                                     trackSort = settings.trackSort,
@@ -926,8 +936,8 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
                             )
                             is Route.AudioEdit -> AudioEditorScreen(vm, r.trackId, ::back)
                             Route.FlowR -> FlowScreen(vm, ::back)
-                            Route.Videos -> VideosScreen(onBack = ::back, onOpenVideo = { go(Route.VideoR) }, bottomInset = player.current != null)
-                            Route.VideoR -> VideoPlayerScreen(onLeave = ::back)
+                            Route.Videos -> VideosScreen(vm, onBack = ::back, onOpenVideo = { go(Route.VideoR) }, bottomInset = player.current != null)
+                            Route.VideoR -> VideoPlayerScreen(vm, onLeave = ::back)
                             Route.YandexR -> YandexScreen(
                                 vm = vm, player = player, onBack = ::back,
                                 onOpenList = { go(Route.YandexList(it)) },
@@ -1088,6 +1098,8 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
                     val pos by vm.position.collectAsStateWithLifecycle()
                     StoryDialog(st, if (player.current?.id == st.id) pos.fraction else 0f) { storyFor = null }
                 }
+                // 2.4: на ПК собрали тему для телефона.
+                PcThemeSheet(vm)
                 AlarmOverlay(
                     visible = alarmRinging,
                     title = player.current?.let { "${it.artist} — ${it.title}" },

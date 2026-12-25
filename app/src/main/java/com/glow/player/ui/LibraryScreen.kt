@@ -138,6 +138,7 @@ fun LibraryScreen(
     onOpenFlow: () -> Unit = {},
     onOpenYandex: () -> Unit = {},
     onOpenVideos: () -> Unit = {},
+    onOpenVideo: () -> Unit = {},
 ) {
     val ui = LocalUi.current
     val t = ui.t
@@ -374,7 +375,7 @@ fun LibraryScreen(
                     HomeFeed(
                         vm = vm, player = player, tracks = tracks, history = history, skips = skips,
                         moodCounts = moodCounts, analyzed = analyzed, onOpenMood = onOpenMood,
-                        onOpenPlayer = onOpenPlayer, onOpenStats = onOpenStats, onOpenFlow = onOpenFlow, onOpenYandex = onOpenYandex, onOpenVideos = onOpenVideos,
+                        onOpenPlayer = onOpenPlayer, onOpenStats = onOpenStats, onOpenFlow = onOpenFlow, onOpenYandex = onOpenYandex, onOpenVideos = onOpenVideos, onOpenVideo = onOpenVideo,
                     )
                 }
                 // Плитка: по две крупные обложки в ряд.

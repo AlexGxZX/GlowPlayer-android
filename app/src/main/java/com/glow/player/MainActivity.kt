@@ -40,6 +40,12 @@ class MainActivity : ComponentActivity() {
             com.glow.player.playback.VideoEngine.inPip.value = info.isInPictureInPictureMode
         }
         setContent { GlowApp() }
+        com.glow.player.data.SpeedLog.attach(this)
+    }
+
+    override fun onStop() {
+        com.glow.player.data.SpeedLog.save(this)
+        super.onStop()
     }
 
     override fun onUserLeaveHint() {
@@ -49,6 +55,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        com.glow.player.data.SpeedLog.detach(this)
         com.glow.player.playback.VideoEngine.enterPip = null
         super.onDestroy()
     }

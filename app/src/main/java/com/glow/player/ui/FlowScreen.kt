@@ -230,6 +230,8 @@ private fun FlowEditor(vm: MainViewModel, start: FlowRule, top: androidx.compose
                     FlowAction.STYLE -> ui.style.name
                     FlowAction.VOLUME -> "50"
                     FlowAction.SLEEP -> "30"
+                    FlowAction.VIDEO_SPEED -> "1.5"
+                    FlowAction.VIDEO_GLOW -> "мягкое"
                     else -> ""
                 }
                 r = r.copy(steps = r.steps + FlowStep(a.name, def))
@@ -297,6 +299,11 @@ private fun StepCard(s: FlowStep, playlists: List<Pair<String, String>>, onArg: 
             FlowAction.VIS_PRESET -> {
                 val vp = com.glow.player.data.VisPreset.BUILT_IN
                 ChipRow(vp.map { it.name }, vp.indexOfFirst { it.name == s.arg }) { onArg(vp[it].name) }
+            }
+            FlowAction.VIDEO_SPEED -> ChipRow(VIDEO_SPEEDS.map(::speedLabel), VIDEO_SPEEDS.indexOf(s.arg.toFloatOrNull() ?: 1f)) { onArg(VIDEO_SPEEDS[it].toString()) }
+            FlowAction.VIDEO_GLOW -> {
+                val kinds = listOf("выкл", "мягкое", "яркое")
+                ChipRow(kinds, kinds.indexOf(s.arg)) { onArg(kinds[it]) }
             }
             else -> {}
         }

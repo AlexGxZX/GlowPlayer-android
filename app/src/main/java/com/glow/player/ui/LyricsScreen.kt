@@ -279,7 +279,7 @@ private fun SyncedLyrics(vm: MainViewModel, lyrics: Lyrics, translation: List<St
 }
 
 /** Оформление текста песни под тему. */
-private data class LyricLook(
+internal data class LyricLook(
     val active: Color,
     val size: androidx.compose.ui.unit.TextUnit,
     val weight: FontWeight,
@@ -290,7 +290,7 @@ private data class LyricLook(
 )
 
 @Composable
-private fun lyricLook(): LyricLook {
+internal fun lyricLook(): LyricLook {
     val ui = LocalUi.current
     val t = ui.t
     val serif = androidx.compose.ui.text.font.FontFamily.Serif

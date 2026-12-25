@@ -74,6 +74,7 @@ fun HomeFeed(
     onOpenFlow: () -> Unit = {},
     onOpenYandex: () -> Unit = {},
     onOpenVideos: () -> Unit = {},
+    onOpenVideo: () -> Unit = {},
 ) {
     val ui = LocalUi.current
     val t = ui.t
@@ -110,6 +111,11 @@ fun HomeFeed(
             // 2.2: Яндекс Музыка — плитка сверху, только когда дополнение включено.
             if (st.look.ymOn) YandexHomeCard(vm, onOpenYandex)
             // 2.3: видео телефона.
+            val pcVideo by vm.pcHandoff.collectAsStateWithLifecycle()
+            val pcJob by vm.pcVideoJob.collectAsStateWithLifecycle()
+            pcVideo?.let { h ->
+                HandoffCard(h, pcJob?.takeIf { it.first == h.id }?.second, onOpen = { vm.openPcVideo(h, onOpenVideo) }, onCancel = vm::cancelPcVideo, onClose = vm::dismissHandoff)
+            }
             VideosHomeCard(onOpenVideos)
             // 2.3: погода из NovaPrism и музыка под неё — только если NovaPrism стоит и делится погодой.
             NovaWeatherCard(vm, tracks, history, onOpenPlayer)

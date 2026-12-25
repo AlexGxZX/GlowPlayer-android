@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.ContentCut
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
@@ -127,6 +128,9 @@ class TrackActions(
     val share: (Track) -> Unit = {},
     /** 2.3: карточка «Сейчас играет» для сторис. */
     val storyCard: (Track) -> Unit = {},
+    /** 2.4: на телефоне есть видео с этой песней — клип. */
+    val hasClip: (Track) -> Boolean = { false },
+    val openClip: (Track) -> Unit = {},
     /** Удалить файлы с телефона (сначала спросит подтверждение). */
     val deleteTracks: (List<Track>) -> Unit = {},
     /** 1.10: открыть экран альбома / исполнителя трека. */
@@ -254,6 +258,9 @@ fun TrackMenu(
         MenuItem(Icons.Rounded.QueueMusic, "В конец очереди") { actions.addToQueue(track); onDismiss() }
         MenuItem(if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, if (liked) "Убрать из избранного" else "В избранное") {
             actions.toggleFavorite(track); onDismiss()
+        }
+        if (remember(track.id) { actions.hasClip(track) }) {
+            MenuItem(Icons.Rounded.Movie, "Смотреть клип", "С того же места, потом песня продолжится") { onDismiss(); actions.openClip(track) }
         }
         MenuItem(Icons.Rounded.PlaylistAdd, "Добавить в плейлист") { choosingPlaylist = true }
         MenuItem(Icons.Rounded.Album, "Открыть альбом", subtitle = track.album.ifBlank { null }) { onDismiss(); actions.openAlbum(track) }

@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -54,6 +55,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Close
@@ -81,6 +83,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
@@ -112,10 +116,14 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.glow.player.data.AppStyle
+import com.glow.player.MainViewModel
+import com.glow.player.data.Concerts
 import com.glow.player.data.VideoLibrary
+import com.glow.player.data.VideoWave
+import com.glow.player.net.PcVideo
+import com.glow.player.playback.VideoCommand
 import com.glow.player.playback.VideoEngine
 import com.glow.player.playback.VideoItem
-import com.glow.player.playback.VideoTrackOption
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -137,7 +145,7 @@ private val videoPermission = if (Build.VERSION.SDK_INT >= 33) Manifest.permissi
 
 /** 2.3: раздел «Видео» — все видео телефона, по папкам, с отметкой «досмотрено до». */
 @Composable
-fun VideosScreen(onBack: () -> Unit, onOpenVideo: () -> Unit, bottomInset: Boolean) {
+fun VideosScreen(vm: MainViewModel, onBack: () -> Unit, onOpenVideo: () -> Unit, bottomInset: Boolean) {
     val ui = LocalUi.current
     val t = ui.t
     val context = LocalContext.current
@@ -149,10 +157,18 @@ fun VideosScreen(onBack: () -> Unit, onOpenVideo: () -> Unit, bottomInset: Boole
     }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it }
     LaunchedEffect(Unit) { if (!granted) ask.launch(videoPermission) }
-    var refresh by remember { mutableIntStateOf(0) }
-    val videos by produceState<List<VideoItem>?>(null, granted, refresh) {
-        value = if (granted) VideoLibrary.load(context) else emptyList()
+    // Список уже есть у MainViewModel; пока он не готов — «Ищу видео…», а не «не нашлось».
+    val known by vm.videos.collectAsStateWithLifecycle()
+    var loaded by remember { mutableStateOf(false) }
+    LaunchedEffect(granted) {
+        if (granted) { vm.refreshVideos().join(); loaded = true }
     }
+    val videos = if (known.isEmpty() && granted && !loaded) null else known
+    val pcVideos by vm.pcVideos.collectAsStateWithLifecycle()
+    val handoff by vm.pcHandoff.collectAsStateWithLifecycle()
+    val pcJob by vm.pcVideoJob.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { vm.refreshPcVideos() }
+    var onPc by remember { mutableStateOf(false) }
     var folder by remember { mutableStateOf<String?>(null) }
     val all = videos.orEmpty()
     val folders = remember(all) { all.groupingBy { it.folder }.eachCount().entries.sortedByDescending { it.value }.map { it.key } }
@@ -191,16 +207,29 @@ fun VideosScreen(onBack: () -> Unit, onOpenVideo: () -> Unit, bottomInset: Boole
                                 .clickable { ask.launch(videoPermission) }.padding(horizontal = 16.dp, vertical = 9.dp),
                         ) { Text("Разрешить доступ", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold) }
                     }
-                    if (folders.size > 1) {
+                    handoff?.let { h ->
+                        HandoffCard(h, pcJob?.takeIf { it.first == h.id }?.second, onOpen = { vm.openPcVideo(h, onOpenVideo) }, onCancel = vm::cancelPcVideo, onClose = vm::dismissHandoff)
+                    }
+                    if (folders.size > 1 || pcVideos.isNotEmpty()) {
                         Row(
                             Modifier.padding(top = 14.dp).horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            VChip("Все", folder == null) { folder = null }
-                            folders.forEach { f -> VChip(f.ifBlank { "Без папки" }, folder == f) { folder = f } }
+                            VChip("Все", folder == null && !onPc) { folder = null; onPc = false }
+                            if (pcVideos.isNotEmpty()) VChip("На ПК", onPc) { onPc = true }
+                            folders.forEach { f -> VChip(f.ifBlank { "Без папки" }, folder == f && !onPc) { folder = f; onPc = false } }
                         }
                     }
                 }
+            }
+            if (onPc) {
+                items(pcVideos, key = { "pc:${it.id}" }, span = { GridItemSpan(maxLineSpan) }) { v ->
+                    PcVideoRow(
+                        v, onPhone = remember(v, known) { vm.videoOnPhone(v) != null }, part = pcJob?.takeIf { it.first == v.id }?.second,
+                        onOpen = { vm.openPcVideo(v, onOpenVideo) }, onCancel = vm::cancelPcVideo,
+                    )
+                }
+                return@LazyVerticalGrid
             }
             items(shown, key = { it.id }) { v ->
                 VideoTile(v) {
@@ -214,6 +243,50 @@ fun VideosScreen(onBack: () -> Unit, onOpenVideo: () -> Unit, bottomInset: Boole
                 }
             }
         }
+    }
+}
+
+/** «Продолжить на телефоне» с ПК. */
+@Composable
+internal fun HandoffCard(v: PcVideo, part: Float?, onOpen: () -> Unit, onCancel: () -> Unit, onClose: () -> Unit) {
+    val ui = LocalUi.current
+    val t = ui.t
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 12.dp).clip(t.cardShape)
+            .background(Brush.horizontalGradient(listOf(androidx.compose.ui.graphics.lerp(t.surfaceStrong, ui.accent, 0.35f), t.surfaceStrong)))
+            .clickable(enabled = part == null, onClick = onOpen).padding(start = 16.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("Досмотреть с ПК", color = t.muted, fontSize = 12.sp)
+            Text(AnnotatedString(v.title), color = t.text, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(if (part != null) "Скачиваю: ${(part * 100).roundToInt()}%" else "с ${formatTime(v.posMs)}", color = t.muted, fontSize = 13.sp)
+        }
+        RoundIconButton(Icons.Rounded.Close, if (part != null) "Отменить загрузку" else "Не нужно", if (part != null) onCancel else onClose)
+    }
+}
+
+@Composable
+private fun PcVideoRow(v: PcVideo, onPhone: Boolean, part: Float?, onOpen: () -> Unit, onCancel: () -> Unit) {
+    val ui = LocalUi.current
+    val t = ui.t
+    Row(
+        Modifier.fillMaxWidth().clip(t.cardShape).background(t.surface).clickable(enabled = part == null, onClick = onOpen).padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(AnnotatedString(v.title), color = t.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(
+                when {
+                    part != null -> "Скачиваю: ${(part * 100).roundToInt()}%"
+                    onPhone -> "Есть на телефоне"
+                    else -> "Скачать и смотреть · ${v.size / 1_048_576} МБ"
+                },
+                color = t.muted, fontSize = 12.sp,
+            )
+        }
+        if (part != null) RoundIconButton(Icons.Rounded.Close, "Отменить загрузку", onCancel, size = 40.dp)
+        else if (v.posMs > 0) Text(AnnotatedString(formatTime(v.posMs)), color = ui.accentText, fontSize = 12.sp)
     }
 }
 
@@ -232,7 +305,8 @@ private fun VideoTile(v: VideoItem, onClick: () -> Unit) {
     val ui = LocalUi.current
     val t = ui.t
     val context = LocalContext.current
-    val thumb by produceState(VideoLibrary.cachedThumb(v.id), v.id) { value = VideoLibrary.thumb(context, v) }
+    val covers by VideoLibrary.coverVersion.collectAsStateWithLifecycle()
+    val thumb by produceState(VideoLibrary.cachedThumb(v.id), v.id, covers) { value = VideoLibrary.thumb(context, v) }
     val watched = remember(v.id) { VideoEngine.watchedFraction(context, v) }
     Column(Modifier.clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick)) {
         Box(
@@ -297,7 +371,7 @@ private enum class DragMode { SEEK, BRIGHT, VOLUME }
  * по вертикали слева — яркость, справа — громкость.
  */
 @Composable
-fun VideoPlayerScreen(onLeave: () -> Unit) {
+fun VideoPlayerScreen(vm: MainViewModel, onLeave: () -> Unit) {
     val ui = LocalUi.current
     val context = LocalContext.current
     val activity = remember(context) { context.videoActivity() }
@@ -308,8 +382,26 @@ fun VideoPlayerScreen(onLeave: () -> Unit) {
     val pip by VideoEngine.inPip.collectAsStateWithLifecycle()
     var controls by remember { mutableStateOf(true) }
     var touchedAt by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    var panel by remember { mutableStateOf(false) }
-    var glowOn by remember { mutableStateOf(VideoEngine.glowOn(context)) }
+    val cues2 by VideoEngine.cues2.collectAsStateWithLifecycle()
+    var panel by remember { mutableStateOf(VideoPanel.NONE) }
+    val glow by VideoEngine.glow(context).collectAsStateWithLifecycle()
+    val skin = videoSkin()
+    var postcard by remember { mutableStateOf<Postcard?>(null) }
+    // Место под пальцем при перемотке — для превью кадра.
+    var scrub by remember { mutableStateOf<Long?>(null) }
+    val preview = rememberVideoPreview(st.item, st.durationMs)
+    // Волну считаем, только когда видео уже идёт: открытие важнее.
+    val wave by produceState<FloatArray?>(null, st.item?.id, st.durationMs > 0) {
+        value = null
+        val item = st.item ?: return@produceState
+        if (st.durationMs <= 0) return@produceState
+        delay(2_500)
+        value = VideoWave.load(context, item.copy(durationMs = st.durationMs))
+    }
+    val covers by VideoLibrary.coverVersion.collectAsStateWithLifecycle()
+    val concerts by Concerts.list.collectAsStateWithLifecycle()
+    // Видео из другого приложения («Открыть с помощью») живёт, пока открыто: ни обложки, ни альбома у него быть не может.
+    val own = st.item?.let { it.id < 1L shl 50 } == true
     var zoom by remember { mutableIntStateOf(VideoEngine.zoom(context)) }
     var hint by remember { mutableStateOf<String?>(null) }
     var keepAudio by remember { mutableStateOf(false) }
@@ -368,9 +460,26 @@ fun VideoPlayerScreen(onLeave: () -> Unit) {
         lifecycle.addObserver(obs)
         onDispose { lifecycle.removeObserver(obs) }
     }
+    // Просьбы схем Glow Flow.
+    LaunchedEffect(Unit) {
+        VideoEngine.commands.collect { c ->
+            when (c) {
+                VideoCommand.AUDIO_ONLY -> { keepAudio = true; onLeave() }
+                VideoCommand.PIP -> VideoEngine.enterPip?.invoke()
+                VideoCommand.FULLSCREEN -> {
+                    // Вертикальному видео поворот только мешает.
+                    val s = VideoEngine.state.value
+                    if (s.height == 0 || s.width >= s.height) {
+                        landscape = true
+                        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    }
+                }
+            }
+        }
+    }
     // Управление прячется через 3 с без касаний.
-    LaunchedEffect(controls, touchedAt, st.playing, panel) {
-        if (controls && st.playing && !panel) {
+    LaunchedEffect(controls, touchedAt, st.playing, panel, scrub != null) {
+        if (controls && st.playing && panel == VideoPanel.NONE && scrub == null) {
             delay(3000)
             controls = false
         }
@@ -385,7 +494,7 @@ fun VideoPlayerScreen(onLeave: () -> Unit) {
     // ---------- Свечение вокруг кадра (фишка 1): цвета краёв кадра, 6 раз в секунду ----------
     var edges by remember { mutableStateOf(listOf(Color.Black, Color.Black, Color.Black, Color.Black)) }
     val sample = remember { Bitmap.createBitmap(32, 18, Bitmap.Config.ARGB_8888) }
-    val glowActive = glowOn && !pip && !st.audioOnly && zoom == 0
+    val glowActive = glow > 0 && !pip && !st.audioOnly && zoom == 0
     LaunchedEffect(glowActive, texture) {
         val tv = texture ?: return@LaunchedEffect
         if (!glowActive) return@LaunchedEffect
@@ -401,6 +510,24 @@ fun VideoPlayerScreen(onLeave: () -> Unit) {
     val bottom by animateColorAsState(edges[2], tween(450), label = "gb")
     val left by animateColorAsState(edges[3], tween(450), label = "gl")
 
+    /** Кадр на экране в размере самого видео, а не экрана. */
+    fun grab(): Bitmap? {
+        val tv = texture?.takeIf { it.isAvailable } ?: return null
+        val w = st.width * st.pixelRatio
+        val h = st.height.toFloat()
+        if (w < 2 || h < 2) return null
+        val k = minOf(1f, 1920f / maxOf(w, h))
+        return runCatching { tv.getBitmap((w * k).roundToInt(), (h * k).roundToInt()) }.getOrNull()
+    }
+
+    fun grabCard() {
+        VideoEngine.pause()
+        val frame = grab() ?: run { hint = "Кадр ещё не готов"; return }
+        val pos = VideoEngine.position()
+        val chapter = if (st.chapters.size > 1) VideoEngine.chapterAt(pos, st.chapters)?.title.orEmpty() else ""
+        postcard = Postcard(frame, st.item?.title.orEmpty(), listOf(chapter, formatTime(pos)).filter { it.isNotBlank() }.joinToString(" · "))
+    }
+
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).clipToBounds(), contentAlignment = Alignment.Center) {
         val cw = constraints.maxWidth.toFloat()
         val ch = constraints.maxHeight.toFloat()
@@ -412,7 +539,8 @@ fun VideoPlayerScreen(onLeave: () -> Unit) {
         }
 
         if (glowActive) {
-            val spread = with(density) { 140.dp.toPx() }
+            val spread = with(density) { (if (glow == 1) 90.dp else 140.dp).toPx() }
+            val power = if (glow == 1) 0.5f else 1f
             Canvas(
                 Modifier.fillMaxSize().then(
                     if (Build.VERSION.SDK_INT >= 31) Modifier.blur(40.dp, BlurredEdgeTreatment.Unbounded) else Modifier,
@@ -426,23 +554,23 @@ fun VideoPlayerScreen(onLeave: () -> Unit) {
                     (top.blue + right.blue + bottom.blue + left.blue) / 4f,
                 )
                 drawCircle(
-                    Brush.radialGradient(listOf(avg.copy(alpha = 0.35f), Color.Transparent), center = center, radius = maxOf(size.width, size.height) * 0.75f),
+                    Brush.radialGradient(listOf(avg.copy(alpha = 0.35f * power), Color.Transparent), center = center, radius = maxOf(size.width, size.height) * 0.75f),
                     radius = maxOf(size.width, size.height),
                 )
                 drawRect(
-                    Brush.verticalGradient(listOf(Color.Transparent, top.copy(alpha = 0.75f)), startY = tp - spread, endY = tp + 2f),
+                    Brush.verticalGradient(listOf(Color.Transparent, top.copy(alpha = 0.75f * power)), startY = tp - spread, endY = tp + 2f),
                     topLeft = Offset(l - spread * 0.3f, tp - spread), size = Size(fw + spread * 0.6f, spread + 2f),
                 )
                 drawRect(
-                    Brush.verticalGradient(listOf(bottom.copy(alpha = 0.75f), Color.Transparent), startY = tp + fh - 2f, endY = tp + fh + spread),
+                    Brush.verticalGradient(listOf(bottom.copy(alpha = 0.75f * power), Color.Transparent), startY = tp + fh - 2f, endY = tp + fh + spread),
                     topLeft = Offset(l - spread * 0.3f, tp + fh - 2f), size = Size(fw + spread * 0.6f, spread + 2f),
                 )
                 drawRect(
-                    Brush.horizontalGradient(listOf(Color.Transparent, left.copy(alpha = 0.75f)), startX = l - spread, endX = l + 2f),
+                    Brush.horizontalGradient(listOf(Color.Transparent, left.copy(alpha = 0.75f * power)), startX = l - spread, endX = l + 2f),
                     topLeft = Offset(l - spread, tp - spread * 0.3f), size = Size(spread + 2f, fh + spread * 0.6f),
                 )
                 drawRect(
-                    Brush.horizontalGradient(listOf(right.copy(alpha = 0.75f), Color.Transparent), startX = l + fw - 2f, endX = l + fw + spread),
+                    Brush.horizontalGradient(listOf(right.copy(alpha = 0.75f * power), Color.Transparent), startX = l + fw - 2f, endX = l + fw + spread),
                     topLeft = Offset(l + fw - 2f, tp - spread * 0.3f), size = Size(spread + 2f, fh + spread * 0.6f),
                 )
             }
@@ -463,19 +591,11 @@ fun VideoPlayerScreen(onLeave: () -> Unit) {
             Icon(Icons.Rounded.Headphones, contentDescription = null, tint = ui.accent, modifier = Modifier.size(64.dp))
         }
 
-        // Субтитры (фишка 3).
-        if (cues.isNotEmpty()) {
-            Text(
-                cues.joinToString("\n"),
-                color = Color.White,
-                fontSize = if (pip) 11.sp else 18.sp,
-                textAlign = TextAlign.Center,
-                style = TextStyle(shadow = Shadow(Color.Black, Offset(0f, 2f), 8f)),
-                modifier = Modifier.align(Alignment.BottomCenter)
-                    .padding(bottom = if (pip) 6.dp else if (controls) 110.dp else 36.dp, start = 24.dp, end = 24.dp)
-                    .clip(RoundedCornerShape(8.dp)).background(Color.Black.copy(alpha = 0.35f)).padding(horizontal = 10.dp, vertical = 4.dp),
-            )
-        }
+        VideoSubtitles(
+            cues, cues2, pip,
+            Modifier.align(Alignment.BottomCenter)
+                .padding(bottom = if (pip) 6.dp else if (controls) 130.dp else 36.dp, start = 24.dp, end = 24.dp),
+        )
         if (pip) return@BoxWithConstraints
 
         // ---------- Жесты ----------
@@ -484,6 +604,7 @@ fun VideoPlayerScreen(onLeave: () -> Unit) {
         var startPos by remember { mutableLongStateOf(0L) }
         var startLevel by remember { mutableFloatStateOf(0f) }
         var seekTarget by remember { mutableLongStateOf(-1L) }
+        var speedBefore by remember { mutableFloatStateOf(1f) }
         Box(
             Modifier.fillMaxSize()
                 .pointerInputTaps(
@@ -499,7 +620,11 @@ fun VideoPlayerScreen(onLeave: () -> Unit) {
                         }
                     },
                     onHold = { held ->
-                        if (held) { VideoEngine.setSpeed(2f); hint = "2×" } else VideoEngine.setSpeed(1f)
+                        if (held) {
+                            speedBefore = VideoEngine.state.value.speed
+                            VideoEngine.setSpeed(maxOf(2f, speedBefore))
+                            hint = "2×"
+                        } else VideoEngine.setSpeed(speedBefore)
                     },
                     scope = scope,
                     key = cw to ch,
@@ -523,6 +648,7 @@ fun VideoPlayerScreen(onLeave: () -> Unit) {
                                 acc += dx
                                 val span = minOf(st.durationMs, 180_000L).coerceAtLeast(30_000L)
                                 seekTarget = (startPos + (acc / cw * span).toLong()).coerceIn(0L, st.durationMs.coerceAtLeast(0L))
+                                scrub = seekTarget
                                 val delta = (seekTarget - startPos) / 1000
                                 hint = "${formatTime(seekTarget)}  (${if (delta >= 0) "+" else "−"}${abs(delta)} с)"
                             }
@@ -544,15 +670,19 @@ fun VideoPlayerScreen(onLeave: () -> Unit) {
                     onEnd = {
                         if (drag == DragMode.SEEK && seekTarget >= 0) VideoEngine.seekTo(seekTarget)
                         drag = null
+                        scrub = null
                     },
                     key = cw to ch,
                 ),
         )
 
+        // Свайп по кадру: превью посередине. У полосы своё, над пальцем.
+        val swipe = scrub?.takeIf { drag == DragMode.SEEK }
+        if (swipe != null) FramePreview(preview, swipe, VideoEngine.chapterAt(swipe, st.chapters)?.title, skin, Modifier.align(Alignment.Center))
         hint?.let { h ->
             Text(
                 h, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.align(Alignment.Center).clip(RoundedCornerShape(14.dp))
+                modifier = Modifier.align(if (swipe != null) BiasAlignment(0f, -0.6f) else Alignment.Center).clip(RoundedCornerShape(14.dp))
                     .background(Color.Black.copy(alpha = 0.55f)).padding(horizontal = 16.dp, vertical = 10.dp),
             )
         }
@@ -576,48 +706,68 @@ fun VideoPlayerScreen(onLeave: () -> Unit) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     RoundIconButton(Icons.Rounded.ArrowBack, "Закрыть видео", onLeave, tint = Color.White)
-                    Text(
-                        st.item?.title.orEmpty(), color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
-                    )
+                    Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
+                        Text(
+                            AnnotatedString(st.item?.title.orEmpty()), color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        val chapter = VideoEngine.chapterAt(position, st.chapters)?.title.orEmpty()
+                        if (st.clip) Text("Клип · закроешь — песня продолжится", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        else if (chapter.isNotBlank()) Text(AnnotatedString(chapter), color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                     RoundIconButton(Icons.Rounded.Headphones, "Только звук", {
                         keepAudio = true
                         onLeave()
                     }, tint = Color.White)
-                    RoundIconButton(Icons.Rounded.Subtitles, "Дорожки и субтитры", { panel = !panel }, tint = Color.White)
+                    if (st.chapters.size > 1) RoundIconButton(Icons.AutoMirrored.Rounded.FormatListBulleted, "Главы", { panel = VideoPanel.CHAPTERS }, tint = Color.White)
+                    RoundIconButton(Icons.Rounded.Subtitles, "Дорожки и субтитры", { panel = VideoPanel.SETTINGS }, tint = Color.White)
                     if (Build.VERSION.SDK_INT >= 26) {
                         RoundIconButton(Icons.Rounded.PictureInPictureAlt, "Картинка в картинке", { VideoEngine.enterPip?.invoke() }, tint = Color.White)
                     }
                 }
                 Row(
-                    Modifier.align(Alignment.Center),
+                    // Лежачий телефон невысокий: кнопки выше, чтобы не закрывать субтитры.
+                    Modifier.align(if (ch < with(density) { 500.dp.toPx() }) BiasAlignment(0f, -0.35f) else Alignment.Center),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(28.dp),
                 ) {
                     RoundIconButton(Icons.Rounded.Replay10, "Назад на 10 с", { VideoEngine.seekBy(-10_000) }, size = 52.dp, iconSize = 30.dp, tint = Color.White)
-                    Box(
-                        Modifier.size(72.dp).clip(RoundedCornerShape(50)).background(ui.accent.copy(alpha = 0.85f))
-                            .clickable { VideoEngine.toggle(); touchedAt = System.currentTimeMillis() },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(if (st.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, contentDescription = "Пауза", tint = Color.White, modifier = Modifier.size(40.dp))
-                    }
+                    VideoPlayButton(skin, st.playing) { VideoEngine.toggle(); touchedAt = System.currentTimeMillis() }
                     RoundIconButton(Icons.Rounded.Forward10, "Вперёд на 10 с", { VideoEngine.seekBy(10_000) }, size = 52.dp, iconSize = 30.dp, tint = Color.White)
                 }
                 Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp)) {
-                    val dur = st.durationMs.coerceAtLeast(1L)
-                    SeekBar(
-                        progress = (position.toFloat() / dur).coerceIn(0f, 1f),
-                        onSeek = { f -> VideoEngine.seekTo((f * dur).toLong()); touchedAt = System.currentTimeMillis() },
-                        modifier = Modifier.fillMaxWidth().height(28.dp),
-                        track = Color.White.copy(alpha = 0.25f),
-                        fill = ui.accent,
-                        thumb = Color.White,
-                        glow = if (glowOn) ui.accent else null,
+                    // Палец на полосе: превью кадра над ним, с названием главы.
+                    val at = scrub
+                    if (at != null && drag == null) {
+                        BoxWithConstraints(Modifier.fillMaxWidth()) {
+                            val half = 88.dp
+                            val x = (maxWidth * (at.toFloat() / st.durationMs.coerceAtLeast(1L))).coerceIn(half, maxOf(half, maxWidth - half))
+                            Box(Modifier.offset(x = x - half).width(half * 2), contentAlignment = Alignment.BottomCenter) {
+                                FramePreview(preview, at, VideoEngine.chapterAt(at, st.chapters)?.title, skin)
+                            }
+                        }
+                    } else if (!st.playing || st.loopA != null) {
+                        // На паузе — то, что делают с кадром.
+                        Row(Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            VideoChip("‹ Кадр", skin) { VideoEngine.frameStep(-1) }
+                            VideoChip("Кадр ›", skin) { VideoEngine.frameStep(1) }
+                            VideoChip(if (st.loopA == null) "A–B" else if (st.loopB == null) "A · отметь B" else "A–B ×", skin, st.loopA != null) {
+                                VideoEngine.markAB()
+                                touchedAt = System.currentTimeMillis()
+                            }
+                            VideoChip("Открытка", skin) { grabCard() }
+                        }
+                    }
+                    VideoSeekBar(
+                        position = position, duration = st.durationMs, chapters = st.chapters, wave = wave,
+                        loopA = st.loopA, loopB = st.loopB, skin = skin,
+                        onScrub = { scrub = it },
+                        onSeek = { VideoEngine.seekTo(it); touchedAt = System.currentTimeMillis() },
+                        modifier = Modifier.fillMaxWidth().height(40.dp),
                     )
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("${formatTime(position)} / ${formatTime(st.durationMs)}", color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp, modifier = Modifier.weight(1f))
-                        if (st.speed != 1f) Text("${st.speed}×", color = ui.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(end = 8.dp))
+                        Text(AnnotatedString("${formatTime(scrub ?: position)} / ${formatTime(st.durationMs)}"), color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        if (st.speed != 1f) Text(speedLabel(st.speed), color = ui.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(end = 8.dp))
                         RoundIconButton(Icons.Rounded.AspectRatio, listOf("Вписать", "Заполнить", "Растянуть")[zoom], {
                             zoom = (zoom + 1) % 3
                             VideoEngine.setZoom(context, zoom)
@@ -632,15 +782,31 @@ fun VideoPlayerScreen(onLeave: () -> Unit) {
             }
         }
 
-        if (panel) {
-            TracksPanel(
-                st = st,
-                glowOn = glowOn,
-                onGlow = { glowOn = it; VideoEngine.setGlowOn(context, it) },
-                onClose = { panel = false },
-                modifier = Modifier.align(Alignment.CenterEnd),
+        if (panel != VideoPanel.NONE) {
+            androidx.activity.compose.BackHandler { panel = VideoPanel.NONE }
+            // Касание мимо панели закрывает её.
+            Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { panel = VideoPanel.NONE } })
+            val item = st.item
+            val actions = VideoPanelActions(
+                cover = {
+                    val f = grab()
+                    if (item != null && f != null) scope.launch { hint = if (VideoLibrary.setCover(context, item.id, f)) "Обложка готова" else "Не получилось сохранить" }
+                    else hint = "Кадр ещё не готов"
+                },
+                resetCover = { if (item != null) scope.launch { VideoLibrary.clearCover(context, item.id) } },
+                postcard = { panel = VideoPanel.NONE; grabCard() },
+                continueOnPc = { if (item != null) { VideoEngine.pause(); vm.continueOnPc(item, VideoEngine.position()) } },
+                saveConcert = { if (item != null) vm.saveConcert(item, st.chapters) },
+                removeConcert = { if (item != null) vm.removeConcert(item.id) },
+            )
+            if (panel == VideoPanel.CHAPTERS) VideoChaptersPanel(
+                st, position, own, saved = concerts.any { it.videoId == item?.id }, actions, { panel = VideoPanel.NONE }, Modifier.align(Alignment.CenterEnd),
+            ) else VideoSettingsPanel(
+                st, hasCover = remember(item?.id, covers) { item != null && VideoLibrary.hasCover(context, item.id) }, own, actions,
+                { panel = VideoPanel.NONE }, Modifier.align(Alignment.CenterEnd),
             )
         }
+        postcard?.let { PostcardDialog(it) { postcard = null } }
         st.error?.let { e ->
             Text(
                 e, color = Color.White, fontSize = 14.sp, textAlign = TextAlign.Center,
@@ -648,78 +814,6 @@ fun VideoPlayerScreen(onLeave: () -> Unit) {
                     .background(Color(0xCC401020)).padding(14.dp),
             )
         }
-    }
-}
-
-/** Дорожки звука, субтитры (выбор запоминается по языку) и настройки видео. */
-@Composable
-private fun TracksPanel(st: com.glow.player.playback.VideoState, glowOn: Boolean, onGlow: (Boolean) -> Unit, onClose: () -> Unit, modifier: Modifier) {
-    val ui = LocalUi.current
-    val context = LocalContext.current
-    var bg by remember { mutableStateOf(VideoEngine.backgroundAudio(context)) }
-    var autoPip by remember { mutableStateOf(VideoEngine.autoPip(context)) }
-    Column(
-        modifier.fillMaxHeight().widthIn(max = 320.dp).fillMaxWidth(0.8f).background(Color(0xF0101018))
-            .statusBarsPadding().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(16.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Дорожки", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            RoundIconButton(Icons.Rounded.Close, "Закрыть", onClose, size = 36.dp, iconSize = 20.dp, tint = Color.White)
-        }
-        PanelLabel("Звук")
-        if (st.audio.isEmpty()) PanelNote("Одна дорожка")
-        st.audio.forEach { o -> TrackChoice(o.label, o.selected) { VideoEngine.selectTrack(context, o) } }
-        PanelLabel("Субтитры")
-        TrackChoice("Выключены", st.textOff) { VideoEngine.subtitlesOff(context) }
-        st.text.forEach { o -> TrackChoice(o.label, o.selected && !st.textOff) { VideoEngine.selectTrack(context, o) } }
-        if (st.text.isEmpty()) PanelNote("В файле нет субтитров")
-        PanelNote("Язык запоминается для следующих видео.")
-        PanelLabel("Скорость")
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf(0.75f, 1f, 1.25f, 1.5f, 2f).forEach { s ->
-                Box(
-                    Modifier.clip(RoundedCornerShape(50)).background(if (st.speed == s) ui.accent else Color.White.copy(alpha = 0.1f))
-                        .clickable { VideoEngine.setSpeed(s) }.padding(horizontal = 9.dp, vertical = 6.dp),
-                ) { Text("$s×", color = Color.White, fontSize = 12.sp) }
-            }
-        }
-        PanelLabel("Видео")
-        VSwitchRow("Свечение вокруг кадра", glowOn, onGlow)
-        VSwitchRow("Звук в фоне, если свернуть Glow", bg) { bg = it; VideoEngine.setBackgroundAudio(context, it) }
-        if (Build.VERSION.SDK_INT >= 26) VSwitchRow("Картинка в картинке при сворачивании", autoPip) { autoPip = it; VideoEngine.setAutoPip(context, it) }
-    }
-}
-
-@Composable
-private fun PanelLabel(text: String) {
-    Text(text.uppercase(), color = Color.White.copy(alpha = 0.55f), fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 16.dp, bottom = 6.dp))
-}
-
-@Composable
-private fun PanelNote(text: String) {
-    Text(text, color = Color.White.copy(alpha = 0.5f), fontSize = 12.sp, modifier = Modifier.padding(vertical = 4.dp))
-}
-
-@Composable
-private fun TrackChoice(label: String, selected: Boolean, onClick: () -> Unit) {
-    val ui = LocalUi.current
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-            .background(if (selected) ui.accent.copy(alpha = 0.25f) else Color.Transparent)
-            .clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.size(8.dp).clip(RoundedCornerShape(50)).background(if (selected) ui.accent else Color.White.copy(alpha = 0.2f)))
-        Spacer(Modifier.width(10.dp))
-        Text(label, color = Color.White, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-    }
-}
-
-@Composable
-private fun VSwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(1f))
-        GlowSwitch(checked, onChange)
     }
 }
 

@@ -3,13 +3,21 @@ package com.glow.player.data
 import android.content.ContentUris
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.util.LruCache
 import android.util.Size
 import com.glow.player.playback.VideoItem
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /** 2.3: видео на телефоне (MediaStore.Video) и их миниатюры. */
 object VideoLibrary {
@@ -50,6 +58,7 @@ object VideoLibrary {
                         folder = c.getString(7).orEmpty(),
                         dateAdded = c.getLong(8),
                         mime = c.getString(9).orEmpty(),
+                        name = name,
                     )
                 }
             }
@@ -59,11 +68,51 @@ object VideoLibrary {
 
     fun cachedThumb(id: Long): Bitmap? = thumbs.get(id)
 
-    /** Миниатюра 320×180 (кадр, который выбрал Android). */
+    /** Растёт, когда обложку поменяли руками, — плитки перечитывают картинку. */
+    private val _coverVersion = MutableStateFlow(0)
+    val coverVersion: StateFlow<Int> = _coverVersion
+
+    private fun coverFile(context: Context, id: Long) = File(File(context.filesDir, "video_covers"), "$id.jpg")
+
+    fun hasCover(context: Context, id: Long): Boolean = coverFile(context, id).exists()
+
+    /** 2.4: обложка из кадра, который выбрал пользователь. */
+    suspend fun setCover(context: Context, id: Long, frame: Bitmap): Boolean = withContext(Dispatchers.IO) {
+        val ok = writeCover(context, id, frame)
+        if (ok) {
+            thumbs.remove(id)
+            _coverVersion.update { it + 1 }
+        }
+        ok
+    }
+
+    suspend fun clearCover(context: Context, id: Long) = withContext(Dispatchers.IO) {
+        coverFile(context, id).delete()
+        thumbs.remove(id)
+        _coverVersion.update { it + 1 }
+    }
+
+    /** Файл обложки для альбома-концерта: выбранный кадр или миниатюра. */
+    suspend fun coverUri(context: Context, v: VideoItem): Uri? = withContext(Dispatchers.IO) {
+        if (!hasCover(context, v.id)) writeCover(context, v.id, thumb(context, v) ?: return@withContext null)
+        coverFile(context, v.id).takeIf { it.exists() }?.let(Uri::fromFile)
+    }
+
+    private fun writeCover(context: Context, id: Long, frame: Bitmap): Boolean = runCatching {
+        val f = coverFile(context, id)
+        f.parentFile?.mkdirs()
+        val k = 960f / maxOf(frame.width, frame.height)
+        val small = if (k < 1f) Bitmap.createScaledBitmap(frame, (frame.width * k).toInt().coerceAtLeast(1), (frame.height * k).toInt().coerceAtLeast(1), true) else frame
+        f.outputStream().use { small.compress(Bitmap.CompressFormat.JPEG, 88, it) }
+    }.getOrDefault(false)
+
+    /** Обложка видео: выбранный кадр, иначе миниатюра Android; если она чёрная (титры, затемнение) — кадр поярче. */
     suspend fun thumb(context: Context, v: VideoItem): Bitmap? {
         thumbs.get(v.id)?.let { return it }
         val bmp = withContext(Dispatchers.IO) {
-            runCatching {
+            val own = coverFile(context, v.id)
+            if (own.exists()) BitmapFactory.decodeFile(own.path, BitmapFactory.Options().apply { inSampleSize = 2 })?.let { return@withContext it }
+            val sys = runCatching {
                 if (Build.VERSION.SDK_INT >= 29) {
                     context.contentResolver.loadThumbnail(v.uri, Size(320, 180), null)
                 } else {
@@ -71,8 +120,13 @@ object VideoLibrary {
                     MediaStore.Video.Thumbnails.getThumbnail(context.contentResolver, v.id, MediaStore.Video.Thumbnails.MINI_KIND, null)
                 }
             }.getOrNull()
+            if (sys != null && VideoFrames.brightness(sys) >= VideoFrames.DARK) sys
+            else brighter.withLock { VideoFrames.brightFrame(context, v) } ?: sys
         } ?: return null
         thumbs.put(v.id, bmp)
         return bmp
     }
+
+    /** Поиск кадра поярче открывает видео целиком — по одному за раз. */
+    private val brighter = Mutex()
 }

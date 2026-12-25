@@ -23,7 +23,17 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import com.glow.player.data.Chapter
 import com.glow.player.data.Diag
+import com.glow.player.data.VideoChapters
+import com.glow.player.flow.FlowTrigger
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.util.Locale
@@ -40,6 +50,8 @@ data class VideoItem(
     val folder: String = "",
     val dateAdded: Long = 0L,
     val mime: String = "",
+    /** Имя файла с расширением — по нему видео узнают ПК и поиск клипа. */
+    val name: String = "",
 )
 
 /** Дорожка звука или субтитров для выбора (2.3, фишка 3). */
@@ -60,7 +72,19 @@ data class VideoState(
     val audio: List<VideoTrackOption> = emptyList(),
     val text: List<VideoTrackOption> = emptyList(),
     val textOff: Boolean = true,
+    /** 2.4: вторая строка субтитров (перевод), null — выключена. */
+    val translation: VideoTrackOption? = null,
+    val chapters: List<Chapter> = emptyList(),
+    val loopA: Long? = null,
+    val loopB: Long? = null,
+    /** Открыто как клип к песне: закроют — песня продолжится с этого места. */
+    val clip: Boolean = false,
+    /** Кадров в секунду, 0 — неизвестно (для покадрового шага). */
+    val fps: Float = 0f,
 )
+
+/** 2.4: что схемы Glow Flow просят у экрана видео. */
+enum class VideoCommand { AUDIO_ONLY, PIP, FULLSCREEN }
 
 /**
  * Видеоплеер Glow на Android (2.3). Свой ExoPlayer — музыкальная очередь не трогается.
@@ -89,12 +113,47 @@ object VideoEngine {
 
     fun current(): ExoPlayer? = player
 
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var chaptersJob: Job? = null
+
+    /** 2.4: «началось видео» и «видео досмотрено» для Glow Flow. */
+    var onFlow: ((FlowTrigger) -> Unit)? = null
+    /** 2.4: видео закрывают — что, где остановились (мс) и был ли это клип с игравшим звуком. */
+    var onClosed: ((item: VideoItem, positionMs: Long, clip: Boolean, playing: Boolean) -> Unit)? = null
+
+    private val _commands = MutableSharedFlow<VideoCommand>(extraBufferCapacity = 4)
+    val commands: SharedFlow<VideoCommand> = _commands
+    fun command(c: VideoCommand) { _commands.tryEmit(c) }
+
+    private val subs2 = SecondSubtitles()
+    val cues2: StateFlow<List<String>> = subs2.cues
+
     private fun prefs(context: Context) = context.getSharedPreferences("glow_video", Context.MODE_PRIVATE)
 
     // ---------- Настройки видео ----------
 
-    fun glowOn(context: Context) = prefs(context).getBoolean("glow", true)
-    fun setGlowOn(context: Context, on: Boolean) = prefs(context).edit().putBoolean("glow", on).apply()
+    private val _glow = MutableStateFlow(-1)
+    /** Свечение вокруг кадра: 0 — выключено, 1 — мягкое, 2 — яркое. */
+    fun glow(context: Context): StateFlow<Int> {
+        if (_glow.value < 0) {
+            val p = prefs(context)
+            _glow.value = p.getInt("glow_level", if (p.getBoolean("glow", true)) 2 else 0)
+        }
+        return _glow
+    }
+    fun setGlow(context: Context, level: Int) {
+        _glow.value = level
+        prefs(context).edit().putInt("glow_level", level).apply()
+    }
+
+    private val _dialog = MutableStateFlow(false)
+    /** 2.4: «Чёткие диалоги» — речь вперёд, взрывы тише. Запоминается для всех видео. */
+    val dialog: StateFlow<Boolean> = _dialog
+    fun setDialog(context: Context, on: Boolean) {
+        _dialog.value = on
+        AudioFx.videoDialog = on
+        prefs(context).edit().putBoolean("dialog", on).apply()
+    }
     fun backgroundAudio(context: Context) = prefs(context).getBoolean("bg_audio", true)
     fun setBackgroundAudio(context: Context, on: Boolean) = prefs(context).edit().putBoolean("bg_audio", on).apply()
     fun autoPip(context: Context) = prefs(context).getBoolean("auto_pip", true)
@@ -108,6 +167,11 @@ object VideoEngine {
     fun watchedFraction(context: Context, v: VideoItem): Float {
         if (v.durationMs <= 0) return 0f
         return (savedPosition(context, v.id).toFloat() / v.durationMs).coerceIn(0f, 1f)
+    }
+
+    /** 2.4: место просмотра пришло с ПК. */
+    fun setSavedPosition(context: Context, id: Long, ms: Long) {
+        prefs(context).edit().apply { if (ms > 5_000) putLong("pos_$id", ms) else remove("pos_$id") }.apply()
     }
 
     private fun savePosition() {
@@ -129,6 +193,17 @@ object VideoEngine {
         }
     }
 
+    /** Петля A–B: проверка чаще кадра не нужна, реже 40 мс — слышно хвост после B. */
+    private val looper = object : Runnable {
+        override fun run() {
+            val p = player ?: return
+            val a = _state.value.loopA ?: return
+            val b = _state.value.loopB ?: return
+            if (p.currentPosition >= b) p.seekTo(a)
+            main.postDelayed(this, 40L)
+        }
+    }
+
     // ---------- Плеер ----------
 
     private fun renderers(context: Context) = object : DefaultRenderersFactory(context) {
@@ -139,7 +214,7 @@ object VideoEngine {
 
         override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
             DefaultAudioSink.Builder(context)
-                .setAudioProcessors(arrayOf<AudioProcessor>(GlowAudioProcessor(false)))
+                .setAudioProcessors(arrayOf<AudioProcessor>(GlowAudioProcessor(analysis = false, video = true)))
                 .setEnableFloatOutput(false)
                 .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                 .build()
@@ -163,6 +238,9 @@ object VideoEngine {
         p.addListener(listener)
         player = p
         applyLanguages(ctx)
+        _dialog.value = prefs(ctx).getBoolean("dialog", false)
+        AudioFx.videoDialog = _dialog.value
+        subs2.attach(ctx, p)
         return p
     }
 
@@ -172,12 +250,32 @@ object VideoEngine {
         }
 
         override fun onCues(cueGroup: CueGroup) {
-            _cues.value = cueGroup.cues.mapNotNull { it.text?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            _cues.value = plain(cueGroup)
         }
 
         override fun onPlayerError(error: PlaybackException) {
             Diag.log("видео", "ошибка: ${error.errorCodeName} ${error.message}")
             _state.value = _state.value.copy(error = "Видео не открылось: ${error.errorCodeName}")
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            val p = player ?: return
+            if (playbackState == Player.STATE_READY && startWhenReady) {
+                // Клип готов показать первый кадр: только теперь замолкает песня, поэтому паузы между ними нет.
+                startWhenReady = false
+                ServiceBridge.pauseMusic?.invoke()
+                p.play()
+            }
+            if (playbackState == Player.STATE_ENDED) onFlow?.invoke(FlowTrigger.VIDEO_END)
+        }
+
+        override fun onTracksChanged(tracks: Tracks) {
+            val ctx = app ?: return
+            // Язык второй строки запомнен — включаем её и у этого видео.
+            val lang = prefs(ctx).getString("text2_lang", null)
+            if (_state.value.translation == null && lang != null) {
+                options(tracks).second.firstOrNull { it.language == lang && !it.selected }?.let { translation(ctx, it, remember = false) }
+            }
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -198,6 +296,7 @@ object VideoEngine {
             height = vs.height,
             pixelRatio = vs.pixelWidthHeightRatio,
             speed = p.playbackParameters.speed,
+            fps = p.videoFormat?.frameRate?.takeIf { it > 1f } ?: _state.value.fps,
             audio = audio,
             text = text,
             textOff = C.TRACK_TYPE_TEXT in params.disabledTrackTypes || text.none { it.selected },
@@ -269,9 +368,24 @@ object VideoEngine {
         publish()
     }
 
+    /** 2.4: вторая строка субтитров под первой (перевод). null — убрать. */
+    fun translation(context: Context, opt: VideoTrackOption?, remember: Boolean = true) {
+        val p = player ?: return
+        val group = opt?.let { p.currentTracks.groups.getOrNull(it.groupIndex)?.mediaTrackGroup }
+        subs2.show(p.currentMediaItem, group, opt?.trackIndex ?: 0)
+        _state.value = _state.value.copy(translation = opt?.takeIf { group != null })
+        if (remember) prefs(context).edit().putString("text2_lang", opt?.language).apply()
+    }
+
     // ---------- Открыть, управление ----------
 
-    fun open(context: Context, item: VideoItem, resume: Boolean = true) {
+    private var startWhenReady = false
+
+    /**
+     * @param startMs открыть с этого места; null — продолжить с запомненного.
+     * @param clip клип к играющей песне: песня звучит, пока видео не готово, после закрытия продолжится.
+     */
+    fun open(context: Context, item: VideoItem, startMs: Long? = null, clip: Boolean = false) {
         val p = ensure(context)
         savePosition()
         val media = MediaItem.Builder()
@@ -293,15 +407,27 @@ object VideoEngine {
             .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
             .build()
         applyLanguages(context)
-        val start = if (resume) savedPosition(context, item.id) else 0L
+        val start = startMs ?: savedPosition(context, item.id)
+        startWhenReady = clip
+        subs2.show(null, null, 0)
         // «Играть вместе с другими» фокус не делит — свою музыку останавливаем сами.
-        ServiceBridge.pauseMusic?.invoke()
+        if (!clip) ServiceBridge.pauseMusic?.invoke()
         p.setMediaItem(media, start)
         p.setPlaybackSpeed(1f)
+        p.playWhenReady = !clip
         p.prepare()
-        p.play()
         _cues.value = emptyList()
-        _state.value = VideoState(item = item, playing = true, audioOnly = false)
+        _state.value = VideoState(item = item, playing = true, audioOnly = false, clip = clip)
+        main.removeCallbacks(looper)
+        val ctx = context.applicationContext
+        chaptersJob?.cancel()
+        chaptersJob = scope.launch {
+            val list = VideoChapters.load(ctx, item.uri)
+            if (_state.value.item?.id != item.id) return@launch
+            _state.value = _state.value.copy(chapters = list)
+            // Условие «В видео есть главы» проверяется уже по прочитанному файлу.
+            onFlow?.invoke(FlowTrigger.VIDEO_START)
+        }
         main.removeCallbacks(saver)
         main.post(saver)
         Diag.log("видео", "открыто: ${item.mime} ${item.width}x${item.height}")
@@ -339,6 +465,41 @@ object VideoEngine {
 
     fun position(): Long = player?.currentPosition ?: 0L
 
+    /** 2.4: на кадр вперёд или назад (видео встаёт на паузу). */
+    fun frameStep(dir: Int) {
+        val p = player ?: return
+        p.pause()
+        val frame = 1000f / _state.value.fps.let { if (it > 1f) it else 25f }
+        // Чуть меньше кадра назад и чуть больше вперёд: округление до миллисекунд не оставит на том же кадре.
+        val now = p.currentPosition
+        seekTo(if (dir > 0) now + kotlin.math.ceil(frame).toLong() else now - kotlin.math.ceil(frame).toLong())
+    }
+
+    /** 2.4: петля A–B: первое нажатие — начало, второе — конец, третье — убрать. */
+    fun markAB() {
+        val p = player ?: return
+        val s = _state.value
+        val now = p.currentPosition
+        main.removeCallbacks(looper)
+        _state.value = when {
+            s.loopA == null -> s.copy(loopA = now)
+            s.loopB == null && now - s.loopA >= 300 -> s.copy(loopB = now)
+            s.loopB == null -> s.copy(loopA = now)
+            else -> s.copy(loopA = null, loopB = null)
+        }
+        if (_state.value.loopB != null) main.post(looper)
+    }
+
+    /** Глава, которая идёт в этот момент. */
+    fun chapterAt(ms: Long, list: List<Chapter> = _state.value.chapters): Chapter? = list.lastOrNull { it.startMs <= ms + 10 }
+
+    fun chapterStep(dir: Int) {
+        val now = position()
+        val list = _state.value.chapters
+        if (dir > 0) list.firstOrNull { it.startMs > now + 1_000 }?.let { seekTo(it.startMs) }
+        else seekTo(list.lastOrNull { it.startMs < now - 3_000 }?.startMs ?: 0L)
+    }
+
     fun setSpeed(speed: Float) {
         player?.setPlaybackSpeed(speed)
         publish()
@@ -355,8 +516,15 @@ object VideoEngine {
     }
 
     fun close(context: Context) {
+        val closing = _state.value
+        val pos = player?.let { if (it.playbackState == Player.STATE_ENDED) 0L else it.currentPosition } ?: 0L
+        val wasPlaying = player?.playWhenReady == true || startWhenReady
         savePosition()
+        startWhenReady = false
+        chaptersJob?.cancel()
+        subs2.show(null, null, 0)
         main.removeCallbacks(saver)
+        main.removeCallbacks(looper)
         VideoService.stop(context)
         // Плеер не освобождаем: stop() отдаёт декодеры и аудиофокус, а служба при новом видео берёт тот же плеер.
         player?.let {
@@ -366,6 +534,7 @@ object VideoEngine {
         }
         _cues.value = emptyList()
         _state.value = VideoState()
+        closing.item?.let { onClosed?.invoke(it, pos, closing.clip, wasPlaying) }
     }
 
     /** Открыть видео из чужого приложения («Открыть с помощью»). */
@@ -381,7 +550,7 @@ object VideoEngine {
             }
         }
         val id = (1L shl 50) + (uri.toString().hashCode().toLong() and 0xFFFFFFFFL)
-        return VideoItem(id = id, uri = uri, title = title.substringBeforeLast('.'), sizeBytes = size, folder = "", mime = mime.orEmpty())
+        return VideoItem(id = id, uri = uri, title = title.substringBeforeLast('.'), sizeBytes = size, folder = "", mime = mime.orEmpty(), name = title)
     }
 
     /** Команда для уведомления: открыть экран видео. */

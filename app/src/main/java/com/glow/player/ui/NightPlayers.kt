@@ -335,7 +335,7 @@ private val earsCardShape = GenericShape { size, _ ->
  * Круглая кнопка с ушками. Круг и ушки объединяются в один контур (Union):
  * раньше они были подконтурами одного пути, и в местах перекрытия заливка инвертировалась.
  */
-private val earsCircleShape = GenericShape { size, _ ->
+internal val earsCircleShape = GenericShape { size, _ ->
     val w = size.width
     val h = size.height
     val ear = h * 0.2f

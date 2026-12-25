@@ -40,6 +40,8 @@ object AudioFx {
     @Volatile var mono = false
     @Volatile var crossfeed = 0
     @Volatile var night = false
+    /** 2.4: «Чёткие диалоги» — только для звука видео. */
+    @Volatile var videoDialog = false
     /** Громкость трека по EBU R128 известна — [autoGainDb] посчитан по ней (цель −18 LUFS). */
     @Volatile var r128Known = false
 

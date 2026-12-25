@@ -22,7 +22,7 @@ object FlowSpec {
     /** 2.0: формат 2 — добавились схемы из узлов (docs/GLOWFLOW.md). */
     const val FORMAT = 2
     /** Уровень возможностей Glow Flow в этой версии приложения. Растёт, когда добавляются триггеры или действия. */
-    const val LEVEL = 2
+    const val LEVEL = 3
 }
 
 enum class FlowTrigger(val title: String, val level: Int = 1) {
@@ -36,6 +36,8 @@ enum class FlowTrigger(val title: String, val level: Int = 1) {
     APP_START("Открыли Glow", 2),
     PLAY_START("Началась музыка", 2),
     TRACK_CHANGE("Сменился трек", 2),
+    VIDEO_START("Началось видео", 3),
+    VIDEO_END("Видео досмотрено", 3),
 }
 
 /** 2.0: условия узла «если» (только в схемах). */
@@ -47,6 +49,8 @@ enum class FlowCond(val title: String, val level: Int = 2) {
     HEADPHONES("Подключены наушники"),
     DEVICE("Подключено устройство"),
     BATTERY_BELOW("Заряд меньше"),
+    VIDEO_LONGER("Видео длиннее, мин", 3),
+    VIDEO_CHAPTERS("В видео есть главы", 3),
 }
 
 enum class FlowAction(val title: String, val level: Int = 1) {
@@ -63,6 +67,12 @@ enum class FlowAction(val title: String, val level: Int = 1) {
     NOTIFY("Уведомление", 2),
     THEME("Своя тема", 2),
     VIS_PRESET("Пресет визуализатора", 2),
+    VIDEO_AUDIO_ONLY("Видео: только звук", 3),
+    VIDEO_PIP("Видео: картинка в картинке", 3),
+    VIDEO_FULLSCREEN("Видео: повернуть на весь экран", 3),
+    VIDEO_DIALOG("Видео: чёткие диалоги", 3),
+    VIDEO_SPEED("Видео: скорость", 3),
+    VIDEO_GLOW("Видео: свечение", 3),
 }
 
 /** Шаг правила. [type] хранится строкой, чтобы незнакомое действие из новой версии не потерялось. */

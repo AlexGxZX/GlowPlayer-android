@@ -23,7 +23,11 @@ import kotlin.math.tanh
  * Заодно меряет бас и громкость и ловит удары для партиклов.
  */
 @UnstableApi
-class GlowAudioProcessor(private val analysis: Boolean = true) : BaseAudioProcessor() {
+class GlowAudioProcessor(
+    private val analysis: Boolean = true,
+    /** 2.4: звук видео — только он слушается «Чётких диалогов». */
+    private val video: Boolean = false,
+) : BaseAudioProcessor() {
 
     private var channels = 2
     private var sampleRate = 44100
@@ -117,7 +121,8 @@ class GlowAudioProcessor(private val analysis: Boolean = true) : BaseAudioProces
     override fun queueInput(inputBuffer: ByteBuffer) {
         val size = inputBuffer.remaining()
         if (size == 0) return
-        if (AudioFx.bitPerfect) {
+        val dialog = video && AudioFx.videoDialog
+        if (AudioFx.bitPerfect && !dialog) {
             // Bit-perfect: отдаём звук как есть, байт в байт.
             val pass = replaceOutputBuffer(size)
             pass.put(inputBuffer)
@@ -141,7 +146,7 @@ class GlowAudioProcessor(private val analysis: Boolean = true) : BaseAudioProces
         val stereo = channels == 2
         val monoOn = AudioFx.mono && channels >= 2
         crossfeed.set(if (stereo && !monoOn) AudioFx.crossfeed else 0, sampleRate)
-        val night = AudioFx.night
+        val night = AudioFx.night || dialog
         if (night && !nightWas) {
             nightComp.reset()
             limiter.reset()
@@ -170,6 +175,7 @@ class GlowAudioProcessor(private val analysis: Boolean = true) : BaseAudioProces
                 }
                 fr[ch] = x
             }
+            if (dialog) clearDialog(fr, channels)
             if (crossfeed.on) crossfeed.run(fr)
             if (monoOn) {
                 var m = 0.0

@@ -174,3 +174,25 @@ internal fun peakOf(f: DoubleArray, n: Int): Float {
     for (i in 0 until n) p = max(p, abs(f[i]))
     return p.toFloat()
 }
+
+/**
+ * 2.4: «Чёткие диалоги» — баланс как в `to_stereo_d` на ПК. В 5.1/7.1 речь лежит в центре: он вдвое громче,
+ * тылы и сабвуфер вдвое тише (в стерео сведёт сама система). В стерео вперёд выходит середина, края назад.
+ * Порядок каналов Android: FL FR FC LFE BL BR SL SR.
+ */
+internal fun clearDialog(f: DoubleArray, channels: Int) {
+    if (channels == 2) {
+        val m = (f[0] + f[1]) * 0.5 * 1.15
+        val d = (f[0] - f[1]) * 0.5 * 0.6
+        f[0] = m + d
+        f[1] = m - d
+    } else if (channels >= 6) {
+        f[0] *= DIALOG_NORM
+        f[1] *= DIALOG_NORM
+        f[2] *= 2.0 * DIALOG_NORM
+        for (c in 3 until channels) f[c] *= 0.5 * DIALOG_NORM
+    }
+}
+
+/** Общая громкость после сведения остаётся прежней: (1 + k + k) / (1 + 2k + k/2), k = 1/√2. */
+private const val DIALOG_NORM = 0.8723

@@ -379,7 +379,7 @@ private fun MaterialYouPlayer(k: PK, wavy: Boolean) = with(k) {
 // ------------------------------------------------------------------ Expressive
 
 /** «Печенье»: круг с мягкими волнами по краю — фирменная форма M3 Expressive. */
-private fun cookieShape(lobes: Int, depth: Float, rotation: Float): Shape = GenericShape { size, _ ->
+internal fun cookieShape(lobes: Int, depth: Float, rotation: Float): Shape = GenericShape { size, _ ->
     val cx = size.width / 2
     val cy = size.height / 2
     val r = minOf(cx, cy) / (1f + depth)

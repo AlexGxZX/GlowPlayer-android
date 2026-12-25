@@ -69,6 +69,10 @@ data class SyncJob(
 @Immutable
 data class PcBackup(val id: String, val device: String, val time: Long, val size: Long, val version: String)
 
+/** 2.4: видео на ПК. [posMs] — где остановились там, [handoff] — когда нажали «Продолжить на телефоне» (0 — нет). */
+@Immutable
+data class PcVideo(val id: String, val name: String, val title: String, val size: Long, val durationMs: Long, val posMs: Long, val handoff: Long)
+
 private class Cancelled : IOException("cancel")
 
 /**
@@ -93,6 +97,8 @@ class GlowSync(
     private val dataExport: () -> String,
     /** Слить чужой документ, вернуть итог для ответа {ok, message, …}. */
     private val dataImport: (String) -> String,
+    /** 2.4: ПК просит забрать новое сразу: «theme», «flow» или «video». */
+    private val onPcReady: (String) -> Unit = {},
 ) : LocalServer.GlowHandler {
 
     private val prefs = context.getSharedPreferences("glow_sync", Context.MODE_PRIVATE)
@@ -321,6 +327,103 @@ class GlowSync(
     /** 2.0: схемы Glow Flow с ПК (docs/GLOWFLOW.md). null — у ПК их нет или ПК старый. */
     fun pcFlow(): String? = runCatching { String(requestRaw("GET", "/flow"), Charsets.UTF_8) }.getOrNull()?.takeIf { it.isNotBlank() }
 
+    /** 2.4: тема телефона из Design Lab на ПК. null — темы нет, ПК старый или не отвечает. */
+    fun pcTheme(): String? = runCatching { String(requestRaw("GET", "/theme"), Charsets.UTF_8) }.getOrNull()?.takeIf { it.isNotBlank() }
+
+    /** id последней темы с ПК, о которой уже спросили. */
+    var seenTheme: String
+        get() = prefs.getString("seenTheme", "").orEmpty()
+        set(v) = prefs.edit().putString("seenTheme", v).apply()
+
+    /** Время последнего «Продолжить на телефоне», которое пользователь закрыл или открыл. */
+    var seenHandoff: Long
+        get() = prefs.getLong("seenHandoff", 0L)
+        set(v) = prefs.edit().putLong("seenHandoff", v).apply()
+
+    // ------------------------------------------------------------------ 2.4: видео с ПК
+
+    /** Видео ПК с местами просмотра. Старый ПК (до 1.27) ответит 404 — пустой список. */
+    fun pcVideos(): List<PcVideo> {
+        val o = runCatching { request("GET", "/videos") }.getOrElse { e -> if (e.message?.startsWith("404") == true) return emptyList() else throw e }
+        val a = o.optJSONArray("videos") ?: return emptyList()
+        return (0 until a.length()).mapNotNull { i ->
+            val x = a.optJSONObject(i) ?: return@mapNotNull null
+            PcVideo(
+                id = x.optString("id"), name = x.optString("name"), title = x.optString("title").ifBlank { x.optString("name") },
+                size = x.optLong("size"), durationMs = (x.optDouble("duration", 0.0) * 1000).toLong(),
+                posMs = (x.optDouble("pos", 0.0) * 1000).toLong(), handoff = x.optLong("handoff"),
+            )
+        }.filter { it.id.isNotBlank() && it.name.isNotBlank() }
+    }
+
+    /** Сообщить ПК, где остановились. false — такого видео там нет. */
+    fun sendVideoPos(name: String, size: Long, posMs: Long): Boolean =
+        request("POST", "/video-pos", JSONObject().put("name", name).put("size", size).put("pos", posMs / 1000).toString().toByteArray()).optBoolean("ok")
+
+    /**
+     * Скачать видео с ПК в Movies/Glow. ПК отдаёт файл только целиком, без перемотки по сети,
+     * поэтому смотреть можно после загрузки. [alive] = false — остановиться и убрать недокачанное.
+     */
+    fun fetchVideo(v: PcVideo, alive: () -> Boolean, onProgress: (Long) -> Unit): android.net.Uri {
+        if (v.size > 0 && freeBytes() < v.size + 200L * 1024 * 1024) throw IOException("Мало места на телефоне")
+        val c = open("GET", "/video/${enc(v.id)}")
+        try {
+            ensureOk(c)
+            val len = c.contentLengthLong.takeIf { it > 0 } ?: v.size
+            val name = safePart(v.name, "video.mp4")
+            val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())?.takeIf { it.startsWith("video/") } ?: "video/mp4"
+            val resolver = context.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Video.Media.DISPLAY_NAME, name)
+                put(MediaStore.Video.Media.MIME_TYPE, mime)
+            }
+            var part: File? = null
+            val coll = if (Build.VERSION.SDK_INT >= 29) {
+                values.put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/Glow/")
+                values.put(MediaStore.Video.Media.IS_PENDING, 1)
+                MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            } else {
+                @Suppress("DEPRECATION")
+                val dir = File(Environment.getExternalStorageDirectory(), "Movies/Glow")
+                if (!dir.isDirectory && !dir.mkdirs()) throw IOException("Нет доступа к папке Movies")
+                val f = unique(File(dir, name))
+                part = f
+                @Suppress("DEPRECATION")
+                values.put(MediaStore.Video.Media.DATA, f.path)
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            }
+            val uri = resolver.insert(coll, values) ?: throw IOException("Android не дал создать файл")
+            try {
+                val got = (resolver.openOutputStream(uri, "w") ?: throw IOException("Android не дал создать файл")).use { out ->
+                    c.inputStream.use { input ->
+                        val buf = ByteArray(256 * 1024)
+                        var total = 0L
+                        while (total < len) {
+                            if (!alive()) throw Cancelled()
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            total += n
+                            onProgress(total)
+                        }
+                        total
+                    }
+                }
+                if (got != len) throw IOException("Файл пришёл не целиком")
+                if (Build.VERSION.SDK_INT >= 29) resolver.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
+            } catch (e: Throwable) {
+                runCatching { resolver.delete(uri, null, null) }
+                part?.delete()
+                throw e
+            }
+            return uri
+        } catch (e: java.net.ConnectException) {
+            throw IOException("ПК не отвечает")
+        } finally {
+            c.disconnect()
+        }
+    }
+
     /** Отправить свои данные на ПК; ответ — итог слияния там. */
     fun sendData(doc: String): JSONObject = request("POST", "/data", doc.toByteArray(Charsets.UTF_8))
 
@@ -432,6 +535,10 @@ class GlowSync(
                 val body = String(readN(input, len), Charsets.UTF_8)
                 val res = runCatching { dataImport(body) }.getOrElse { JSONObject().put("ok", false).put("error", it.message ?: "ошибка").toString() }
                 json(out, 200, JSONObject(res))
+            }
+            method == "POST" && route in setOf("/glow/v1/theme-ready", "/glow/v1/flow-ready", "/glow/v1/video-ready") -> {
+                json(out, 200, JSONObject().put("ok", true))
+                onPcReady(route.removePrefix("/glow/v1/").removeSuffix("-ready"))
             }
             else -> json(out, 404, err("unknown"))
         }
