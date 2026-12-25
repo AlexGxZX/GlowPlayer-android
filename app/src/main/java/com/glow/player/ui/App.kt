@@ -536,6 +536,8 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
     var infoTrack by remember { mutableStateOf<Track?>(null) }
     // 2.3: карточка для сторис.
     var storyFor by remember { mutableStateOf<Track?>(null) }
+    // 2.4.1: поиск текста по базам.
+    var lyricsFor by remember { mutableStateOf<Track?>(null) }
     var editTrack by remember { mutableStateOf<Track?>(null) }
     val selection = remember { SelectionState(androidx.compose.runtime.mutableStateListOf()) }
     var pickFor by remember { mutableStateOf<List<Track>?>(null) }
@@ -583,7 +585,7 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
             openBookmarks = { bookmarksPanel = true },
             openOutput = { outputPanel = true },
             online = settings.onlineFeatures,
-            fetchLyrics = vm::fetchLyricsOnline,
+            fetchLyrics = { lyricsFor = it },
             fetchCover = vm::fetchCoverOnline,
             setAsSound = vm::setAsSound,
             share = vm::shareTrack,
@@ -834,6 +836,7 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
                                 onPickFile = { lyricsFilePicker.launch(arrayOf("*/*")) },
                                 onPickFolder = { lyricsFolderPicker.launch(null) },
                                 hasFolder = settings.lyricsFolder.isNotBlank(),
+                                onSearch = { tr: Track -> lyricsFor = tr }.takeIf { settings.onlineFeatures },
                             )
                             Route.Equalizer -> EqualizerScreen(
                                 settings = settings,
@@ -1094,6 +1097,7 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
                     onRemove = { ms -> player.current?.let { vm.removeBookmark(it.id, ms) } },
                     onDismiss = { bookmarksPanel = false },
                 )
+                lyricsFor?.let { tr -> LyricsSearchDialog(vm, tr) { lyricsFor = null } }
                 storyFor?.let { st ->
                     val pos by vm.position.collectAsStateWithLifecycle()
                     StoryDialog(st, if (player.current?.id == st.id) pos.fraction else 0f) { storyFor = null }

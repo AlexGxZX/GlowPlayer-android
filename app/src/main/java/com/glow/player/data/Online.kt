@@ -10,10 +10,9 @@ import java.net.URL
 import java.net.URLEncoder
 
 /**
- * Разовые онлайн-загрузки по просьбе пользователя: текст с LRCLIB и обложка
- * из Cover Art Archive. Результат сохраняется на устройстве — потом интернет не нужен.
- * 2.0: если там не нашлось — открытые источники без ключей: тексты lyrics.ovh,
- * обложки iTunes Search и Deezer (выключаются в настройках: «Доп. источники»).
+ * Обложка альбома из интернета по просьбе пользователя: Cover Art Archive, а если там не нашлось —
+ * iTunes Search и Deezer (выключаются в настройках). Файл остаётся на устройстве.
+ * Тексты ищет [LyricsSearch].
  */
 object Online {
     private const val UA = "Glow/1.3 (Android music player; https://lrclib.net)"
@@ -41,44 +40,6 @@ object Online {
         .replace(Regex("""\s+(feat\.?|ft\.?|featuring)\s.*$""", RegexOption.IGNORE_CASE), "").trim()
 
     private fun firstArtist(s: String) = s.split(Regex("""\s*(,|&|;| x | feat\.? | ft\.? )\s*""", RegexOption.IGNORE_CASE)).first().trim()
-
-    /** Текст из всех источников по очереди: LRCLIB (точно → поиск → упрощённо), затем lyrics.ovh. */
-    suspend fun lyrics(track: Track, more: Boolean = true): String? = withContext(Dispatchers.IO) {
-        lrclib(track) ?: lrclib(track.copy(title = simple(track.title), artist = firstArtist(track.artist), album = ""))
-            ?: if (more) ovh(track) else null
-    }
-
-    /** lyrics.ovh: только обычный текст (без времени), зато большая база. */
-    private fun ovh(track: Track): String? = runCatching {
-        val a = firstArtist(track.artist).ifBlank { return@runCatching null }
-        val t = simple(track.title).ifBlank { return@runCatching null }
-        val json = getText("https://api.lyrics.ovh/v1/${enc(a).replace("+", "%20")}/${enc(t).replace("+", "%20")}") ?: return@runCatching null
-        JSONObject(json).optString("lyrics").replace("\r\n", "\n").trim().takeIf { it.length > 20 }
-    }.getOrNull()
-
-    /** Синхронизированный текст, если есть, иначе обычный. null — не нашлось. */
-    private suspend fun lrclib(track: Track): String? = withContext(Dispatchers.IO) {
-        val secs = track.durationMs / 1000
-        fun pick(o: JSONObject): String? =
-            o.optString("syncedLyrics").takeIf { it.isNotBlank() && it != "null" }
-                ?: o.optString("plainLyrics").takeIf { it.isNotBlank() && it != "null" }
-        // 1. Точный запрос по названию, исполнителю, альбому и длительности.
-        val exact = runCatching {
-            getText(
-                "https://lrclib.net/api/get?artist_name=${enc(track.artist)}&track_name=${enc(track.title)}" +
-                    "&album_name=${enc(track.album)}&duration=$secs",
-            )?.let { pick(JSONObject(it)) }
-        }.getOrNull()
-        if (exact != null) return@withContext exact
-        // 2. Поиск — берём вариант с ближайшей длительностью.
-        runCatching {
-            val arr = JSONArray(getText("https://lrclib.net/api/search?track_name=${enc(track.title)}&artist_name=${enc(track.artist)}") ?: return@runCatching null)
-            (0 until arr.length()).map { arr.getJSONObject(it) }
-                .filter { secs <= 0 || kotlin.math.abs(it.optDouble("duration", 0.0) - secs) < 4 }
-                .sortedByDescending { it.optString("syncedLyrics").isNotBlank() && it.optString("syncedLyrics") != "null" }
-                .firstNotNullOfOrNull(::pick)
-        }.getOrNull()
-    }
 
     /** Обложка из всех источников: Cover Art Archive, затем iTunes и Deezer. */
     suspend fun cover(cacheDir: File, track: Track, more: Boolean = true): File? = withContext(Dispatchers.IO) {

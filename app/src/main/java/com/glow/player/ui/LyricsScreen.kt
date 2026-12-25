@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Undo
 import androidx.compose.material3.Icon
@@ -84,6 +85,8 @@ fun LyricsScreen(
     onPickFile: () -> Unit = {},
     onPickFolder: () -> Unit = {},
     hasFolder: Boolean = false,
+    /** null — онлайн-функции выключены. */
+    onSearch: ((com.glow.player.data.Track) -> Unit)? = null,
 ) {
     val ui = LocalUi.current
     val t = ui.t
@@ -129,6 +132,10 @@ fun LyricsScreen(
                 if (mode == LyricsMode.VIEW && track != null) {
                     if (lyrics != null && lyrics?.synced == false) {
                         RoundIconButton(Icons.Rounded.Timer, "Разметить тайминги", { mode = LyricsMode.SYNC }, background = t.surface, iconSize = 20.dp)
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    if (lyrics != null && onSearch != null) {
+                        RoundIconButton(Icons.Rounded.Search, "Найти другой текст", { onSearch(track) }, background = t.surface, iconSize = 20.dp)
                         Spacer(Modifier.width(8.dp))
                     }
                     RoundIconButton(Icons.Rounded.Edit, "Изменить текст", { mode = LyricsMode.EDIT }, background = t.surface, iconSize = 20.dp)
@@ -186,6 +193,7 @@ fun LyricsScreen(
                 )
                 loading && lyrics == null -> Empty("Ищу текст…")
                 lyrics == null -> NoLyrics(
+                    onSearch = onSearch?.let { { it(track) } },
                     onWrite = { mode = LyricsMode.EDIT },
                     onPasteClipboard = { text -> vm.saveLyrics(track, text) },
                     onPickFile = onPickFile,
@@ -335,7 +343,7 @@ private fun PlainLyrics(lyrics: Lyrics, translation: List<String>? = null) {
 }
 
 @Composable
-private fun NoLyrics(onWrite: () -> Unit, onPasteClipboard: (String) -> Unit, onPickFile: () -> Unit, onPickFolder: (() -> Unit)?) {
+private fun NoLyrics(onSearch: (() -> Unit)?, onWrite: () -> Unit, onPasteClipboard: (String) -> Unit, onPickFile: () -> Unit, onPickFolder: (() -> Unit)?) {
     val ui = LocalUi.current
     val t = ui.t
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
@@ -344,12 +352,16 @@ private fun NoLyrics(onWrite: () -> Unit, onPasteClipboard: (String) -> Unit, on
         Text("Текста пока нет", color = t.text, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
         Spacer(Modifier.height(8.dp))
         Text(
-            hint ?: "Скопируй текст песни откуда угодно и вставь сюда. Тайминги потом можно разметить кнопкой ⏱.",
+            hint ?: if (onSearch != null) "Найди его в интернете или вставь свой. Тайминги потом можно разметить кнопкой ⏱." else "Скопируй текст песни откуда угодно и вставь сюда. Тайминги потом можно разметить кнопкой ⏱.",
             color = t.muted, fontSize = 14.sp, lineHeight = 20.sp,
             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
         )
         Spacer(Modifier.height(24.dp))
-        BigButton("Вставить из буфера", Icons.Rounded.FormatQuote, primary = true, modifier = Modifier.fillMaxWidth()) {
+        if (onSearch != null) {
+            BigButton("Найти в интернете", Icons.Rounded.Search, primary = true, modifier = Modifier.fillMaxWidth(), onClick = onSearch)
+            Spacer(Modifier.height(10.dp))
+        }
+        BigButton("Вставить из буфера", Icons.Rounded.FormatQuote, primary = onSearch == null, modifier = Modifier.fillMaxWidth()) {
             val text = clipboard.getText()?.text?.trim().orEmpty()
             if (text.isBlank()) hint = "В буфере обмена нет текста. Скопируй слова песни и нажми ещё раз."
             else onPasteClipboard(text)

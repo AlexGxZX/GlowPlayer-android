@@ -285,7 +285,7 @@ fun TrackMenu(
         }
         if (actions.online) {
             Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp).background(t.line))
-            MenuItem(Icons.Rounded.FormatQuote, "Найти текст в интернете", "LRCLIB · сохранится на устройстве") { onDismiss(); actions.fetchLyrics(track) }
+            MenuItem(Icons.Rounded.FormatQuote, "Найти текст в интернете", "Несколько баз на выбор · сохранится на устройстве") { onDismiss(); actions.fetchLyrics(track) }
             MenuItem(Icons.Rounded.CloudDownload, "Найти обложку в интернете", "Cover Art Archive · для всего альбома") { onDismiss(); actions.fetchCover(track) }
         }
         Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp).background(t.line))

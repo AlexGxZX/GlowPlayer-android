@@ -139,8 +139,11 @@ data class Look(
     val glassCard: Boolean = false,
     /** 2.0: схемы Flow работают и при закрытом Glow. */
     val flowBackground: Boolean = false,
-    /** 2.0: доп. источники текстов (lyrics.ovh) и обложек (iTunes, Deezer). */
+    /** 2.0: доп. источники обложек (iTunes, Deezer). */
     val moreSources: Boolean = true,
+    /** 2.4.1: базы текстов, которые выключил пользователь (id из [LyricsBase]), и поиск без нажатия. */
+    val lyricsOff: Set<String> = emptySet(),
+    val lyricsAuto: Boolean = false,
     /** 2.2: Яндекс Музыка (онлайн-дополнение по кнопке) и её качество: lossless, hq, nq. */
     val ymOn: Boolean = false,
     val ymQuality: String = "hq",
@@ -168,7 +171,7 @@ data class Look(
         put("vmd", visMode.name); put("vpl", visPalette.name); put("vse", visSens.toDouble()); put("vsm", visSmooth.toDouble()); put("vco", visCover); put("asy", autoSync)
         put("home", home.joinToString(","))
         put("pst", pstyle.toJson().also { o -> pstyle.pc.takeIf { it.isNotBlank() }?.let { runCatching { o.put("pc", JSONObject(it)) } } })
-        put("gc", glassCard); put("fbg", flowBackground); put("mos", moreSources)
+        put("gc", glassCard); put("fbg", flowBackground); put("mos", moreSources); put("lso", JSONArray(lyricsOff.toList())); put("lsa", lyricsAuto)
         put("ym", ymOn); put("ymq", ymQuality); put("pxy", proxy)
         put("pp", JSONArray().apply { presets.forEach { put(it.toJson()) } })
     }.toString()
@@ -245,6 +248,10 @@ data class Look(
                     glassCard = o.optBoolean("gc"),
                     flowBackground = o.optBoolean("fbg"),
                     moreSources = o.optBoolean("mos", true),
+                    // До 2.4.1 «Доп. источники» выключали и тексты: тогда остаётся одна LRCLIB, как и было.
+                    lyricsOff = o.optJSONArray("lso")?.let { a -> (0 until a.length()).map { a.optString(it) }.toSet() }
+                        ?: if (o.optBoolean("mos", true)) emptySet() else LyricsBase.entries.filter { it != LyricsBase.LRCLIB }.map { it.id }.toSet(),
+                    lyricsAuto = o.optBoolean("lsa"),
                     ymOn = o.optBoolean("ym"),
                     ymQuality = o.optString("ymq").ifBlank { "hq" },
                     proxy = o.optString("pxy"),

@@ -483,6 +483,42 @@ object Yandex {
         return BitmapFactory.decodeFile(f.path)
     }
 
+    // ---------- Тексты песен (2.4.1) ----------
+
+    /** Ключ подписи запроса текста (как у приложений Яндекса). */
+    private const val LYRICS_SIGN_KEY = "p93jhgh689SBReK6ghtw62"
+
+    /** Трек с текстом; [duration] в секундах. */
+    data class LyricTrack(val id: String, val artist: String, val title: String, val duration: Double, val synced: Boolean)
+
+    /** Тексты Яндекс отдаёт только с подпиской Плюс: без неё вместо текста приходит реклама подписки. */
+    val hasLyrics get() = auth?.plus == true
+
+    fun lyricTracks(query: String): List<LyricTrack> {
+        val found = obj(call("/search?text=${enc(query)}&type=track&page=0&nocorrect=false")).optJSONObject("tracks")?.optJSONArray("results") ?: return emptyList()
+        return (0 until found.length()).mapNotNull { found.optJSONObject(it) }.mapNotNull { t ->
+            val info = t.optJSONObject("lyricsInfo") ?: return@mapNotNull null
+            val sync = info.optBoolean("hasAvailableSyncLyrics")
+            if (!sync && !info.optBoolean("hasAvailableTextLyrics")) return@mapNotNull null
+            LyricTrack(idStr(t.opt("id")) ?: return@mapNotNull null, names(t.optJSONArray("artists")), t.optString("title"), t.optDouble("durationMs", 0.0) / 1000, sync)
+        }
+    }
+
+    /** Текст трека: сначала с таймингом (true), иначе обычный. */
+    fun lyrics(id: String): Pair<String, Boolean>? {
+        for ((format, synced) in listOf("LRC" to true, "TEXT" to false)) {
+            val ts = (System.currentTimeMillis() / 1000).toString()
+            val mac = Mac.getInstance("HmacSHA256")
+            mac.init(SecretKeySpec(LYRICS_SIGN_KEY.toByteArray(), "HmacSHA256"))
+            val sign = Base64.encodeToString(mac.doFinal("$id$ts".toByteArray()), Base64.NO_WRAP)
+            val url = runCatching { obj(call("/tracks/$id/lyrics?format=$format&timeStamp=$ts&sign=${enc(sign)}")).optString("downloadUrl") }.getOrNull()
+            if (url.isNullOrBlank()) continue
+            val r = open(url)
+            if (r.code in 200..299 && r.body.isNotBlank()) return r.body to synced
+        }
+        return null
+    }
+
     // ---------- Поток ----------
 
     /** Ссылки живут недолго: держим их несколько минут (перемотка открывает файл заново). */

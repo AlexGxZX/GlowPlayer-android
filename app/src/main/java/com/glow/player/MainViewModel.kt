@@ -60,6 +60,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
@@ -488,11 +489,11 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
                 settings.map { it.lyricsFolder }.distinctUntilChanged(),
                 lyricsVersion,
             ) { track, emb, folder, _ -> Triple(track, emb, folder) }
-                .collect { (track, emb, folder) ->
+                .collectLatest { (track, emb, folder) ->
                     lyricsStore.setFolder(folder)
                     if (track == null) {
                         _lyrics.value = null
-                        return@collect
+                        return@collectLatest
                     }
                     _lyricsLoading.value = true
                     val embedded = emb?.takeIf { it.mediaId == track.id.toString() }?.text
@@ -501,6 +502,8 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
                         runCatching { translationFile(track.id).takeIf { it.exists() }?.readLines() }.getOrNull()
                     }
                     _lyricsLoading.value = false
+                    // Встроенный текст плеер сообщает чуть позже — autoLyrics ждёт, и новое значение отменит поиск.
+                    if (_lyrics.value == null) autoLyrics(track)
                 }
         }
         // Автообновление: скачал или удалил трек — медиатека обновится сама.
@@ -1425,18 +1428,40 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     private val _onlineBusy = MutableStateFlow(false)
     val onlineBusy: StateFlow<Boolean> = _onlineBusy
 
-    fun fetchLyricsOnline(track: Track) {
-        if (_onlineBusy.value) return
-        viewModelScope.launch {
-            _onlineBusy.value = true
-            _messages.tryEmit("Ищу текст…")
-            val text = com.glow.player.data.Online.lyrics(originalTrack(track), settings.value.look.moreSources)
-            _onlineBusy.value = false
-            if (text == null) _messages.tryEmit("Текст не нашёлся")
-            else {
-                saveLyrics(track, text)
-                _messages.tryEmit(if (text.contains(Regex("\\[\\d+:\\d+"))) "Текст с таймингом сохранён" else "Текст сохранён")
-            }
+    /** Базы, где сейчас можно искать текст. Яндекс — только со входом и подпиской: без неё он текст не отдаёт. */
+    fun lyricsBases(): List<com.glow.player.data.LyricsBase> {
+        val look = settings.value.look
+        return com.glow.player.data.LyricsBase.entries.filter {
+            it.id !in look.lyricsOff && (it != com.glow.player.data.LyricsBase.YANDEX || (look.ymOn && com.glow.player.data.Yandex.hasLyrics))
+        }
+    }
+
+    fun takeLyrics(track: Track, hit: com.glow.player.data.LyricsHit) {
+        saveLyrics(track, hit.text)
+        _messages.tryEmit((if (hit.synced) "Текст с таймингом сохранён" else "Текст сохранён") + " · " + hit.base.title)
+    }
+
+    private val lyricsMisses by lazy { app.getSharedPreferences("glow_lyrics_miss", android.content.Context.MODE_PRIVATE) }
+
+    /** «Искать текст сам»: у играющего трека текста нет — спросить базы и сохранить найденное. */
+    private suspend fun autoLyrics(track: Track) {
+        val s = settings.value
+        if (!s.onlineFeatures || !s.look.lyricsAuto || lyricsStore.hasUser(track.id)) return
+        val key = track.id.toString()
+        // «Не нашлось» помним неделю, а если какая-то база не ответила — час.
+        if (System.currentTimeMillis() < lyricsMisses.getLong(key, 0L)) return
+        // Треки пролистывают быстро — спрашиваем, когда остановились на одном.
+        delay(2_000)
+        val bases = lyricsBases()
+        if (bases.isEmpty()) return
+        _lyricsLoading.value = true
+        try {
+            val r = com.glow.player.data.LyricsSearch.find(originalTrack(track), bases)
+            val hit = r.hit
+            if (hit != null) saveLyrics(track, hit.text)
+            else lyricsMisses.edit().putLong(key, System.currentTimeMillis() + if (r.failed) 3_600_000L else 7 * 86_400_000L).apply()
+        } finally {
+            _lyricsLoading.value = false
         }
     }
 

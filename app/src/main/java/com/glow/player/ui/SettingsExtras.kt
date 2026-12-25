@@ -194,8 +194,22 @@ fun ExtraSettings(settings: AppSettings, onChange: ((AppSettings) -> AppSettings
             }
             Divider()
             SwitchRow(
-                "Доп. источники в интернете",
-                "Если LRCLIB и Cover Art Archive не нашли: тексты — lyrics.ovh, обложки — iTunes и Deezer. Только по нажатию «Найти»",
+                "Искать текст сам",
+                "У играющего трека нет текста — Glow спросит базы ниже и сохранит найденное. Базам уходят только название, исполнитель и длина трека",
+                settings.look.lyricsAuto,
+            ) { on -> onChange { it.copy(look = it.look.copy(lyricsAuto = on)) } }
+            Text("Где искать", color = t.muted, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 16.dp, top = 12.dp))
+            val yandexReady = settings.look.ymOn && com.glow.player.data.Yandex.hasLyrics
+            com.glow.player.data.LyricsBase.entries.forEach { b ->
+                val locked = b == com.glow.player.data.LyricsBase.YANDEX && !yandexReady
+                SwitchRow(b.title, if (locked) "Не спрашивается: нужны вход и подписка Плюс" else b.about, !locked && b.id !in settings.look.lyricsOff) { on ->
+                    if (!locked) onChange { it.copy(look = it.look.copy(lyricsOff = if (on) it.look.lyricsOff - b.id else it.look.lyricsOff + b.id)) }
+                }
+            }
+            Divider()
+            SwitchRow(
+                "Доп. источники обложек",
+                "Если Cover Art Archive не нашёл: iTunes и Deezer. Только по нажатию «Найти»",
                 settings.look.moreSources,
             ) { on -> onChange { it.copy(look = it.look.copy(moreSources = on)) } }
         }
