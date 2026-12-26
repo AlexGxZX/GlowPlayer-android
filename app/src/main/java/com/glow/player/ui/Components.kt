@@ -465,7 +465,7 @@ fun RoundIconButton(
             .pressable(bounded = false, onLongClick = { hint = true }, onClick = onClick).then(styled),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(iconSize))
+        Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(iconSize).likeBeat(icon))
         if (description == "Настройки" && hasNew()) NewDot(Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 8.dp))
         HintBubble(description, hint) { hint = false }
     }
@@ -521,6 +521,7 @@ fun SeekBar(
                 detectTapGestures { o -> seek((o.x / size.width).coerceIn(0f, 1f)) }
             }
             .pointerInput(Unit) {
+                val snap = ChorusSnap()
                 detectHorizontalDragGestures(
                     onDragStart = { o -> drag = (o.x / size.width).coerceIn(0f, 1f) },
                     onDragEnd = {
@@ -530,7 +531,7 @@ fun SeekBar(
                     onDragCancel = { drag = null },
                 ) { change, _ ->
                     change.consume()
-                    drag = (change.position.x / size.width).coerceIn(0f, 1f)
+                    drag = snap.at((change.position.x / size.width).coerceIn(0f, 1f), size.width, density)
                 }
             }
     ) {
@@ -610,6 +611,7 @@ fun WaveSeekBar(
             .height(40.dp)
             .pointerInput(Unit) { detectTapGestures { o -> seek((o.x / size.width).coerceIn(0f, 1f)) } }
             .pointerInput(Unit) {
+                val snap = ChorusSnap()
                 detectHorizontalDragGestures(
                     onDragStart = { o -> drag = (o.x / size.width).coerceIn(0f, 1f) },
                     onDragEnd = {
@@ -619,7 +621,7 @@ fun WaveSeekBar(
                     onDragCancel = { drag = null },
                 ) { change, _ ->
                     change.consume()
-                    drag = (change.position.x / size.width).coerceIn(0f, 1f)
+                    drag = snap.at((change.position.x / size.width).coerceIn(0f, 1f), size.width, density)
                 }
             }
     ) {

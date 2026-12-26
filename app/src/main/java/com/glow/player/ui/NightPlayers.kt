@@ -4,8 +4,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -115,7 +113,7 @@ private fun NightScreen(bottomClouds: Boolean = true, decor: @Composable () -> U
 private fun NIco(icon: ImageVector, desc: String, tint: Color, size: Dp = 26.dp, box: Dp = 48.dp, onClick: () -> Unit) {
     var hint by remember { mutableStateOf(false) }
     Box(Modifier.size(box).tourSpot(spotOf(desc)).pressable(bounded = false, onLongClick = { hint = true }, onClick = onClick), contentAlignment = Alignment.Center) {
-        Icon(icon, contentDescription = desc, tint = tint, modifier = Modifier.size(size))
+        Icon(icon, contentDescription = desc, tint = tint, modifier = Modifier.size(size).likeBeat(icon))
         HintBubble(desc, hint) { hint = false }
     }
 }
@@ -134,7 +132,7 @@ private fun PK.NightTop(back: ImageVector = Icons.Rounded.KeyboardArrowDown, mid
 @Composable
 private fun PK.NightArt(modifier: Modifier, shape: Shape, castle: Boolean = false) {
     val ui = LocalUi.current
-    val gestures = Modifier.fillMaxSize().styleCoverMotion(playing).swipeTracks(vm::next, vm::previous).coverGestures(liked, { track?.let(vm::toggleFavorite) }, onQueue)
+    val gestures = Modifier.fillMaxSize().styleCoverMotion(playing).coverHand(vm, track, liked, onQueue)
     Box(modifier, contentAlignment = Alignment.Center) {
         CoverParticles(playing, ui.palette.particles)
         if (ui.nightScene) {
@@ -188,7 +186,7 @@ internal fun PawSeekBar(progress: Float, onSeek: (Float) -> Unit, played: Color,
             .height(34.dp)
             .graphicsLayer()
             .pointerInput(Unit) { detectTapGestures { onSeek((it.x / size.width).coerceIn(0f, 1f)) } }
-            .pointerInput(Unit) { detectHorizontalDragGestures { c, _ -> onSeek((c.position.x / size.width).coerceIn(0f, 1f)) } },
+            .pointerInput(Unit) { dragSeek { onSeek(it) } },
     ) {
         val y = size.height / 2
         val r = 12.dp.toPx()
@@ -455,7 +453,7 @@ internal fun NightTrackRow(
             .height(72.dp)
             .clip(shape)
             .then(if (current) Modifier.background(t.surface.copy(alpha = 0.85f)).border(1.dp, ui.accentText.copy(alpha = 0.4f), shape) else Modifier)
-            .combinedClickable(onLongClick = onLongClick, onClick = onClick)
+            .trackPress(track, onLongClick, checked != null, onClick)
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

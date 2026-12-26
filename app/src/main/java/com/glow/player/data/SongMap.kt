@@ -61,6 +61,9 @@ class SongMap(
         return if (forward) marks.firstOrNull { it > sec + 1f } else marks.lastOrNull { it < sec - 2f }
     }
 
+    /** Начала припевов, сек. */
+    val choruses: List<Float> by lazy(LazyThreadSafetyMode.PUBLICATION) { parts.filter { it.kind == PartKind.CHORUS }.map { it.from } }
+
     /**
      * Петля в [beatsLong] долей, в которую попадает [sec]. Длина от такта — начинается с такта, короче — с доли.
      * null — ритма нет или место за краем песни.

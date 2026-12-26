@@ -3,7 +3,6 @@ package com.glow.player.ui
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -187,8 +186,10 @@ fun PlaylistScreen(
                             scaleY = if (dragging) 1.02f else 1f
                         }
                         .background(if (dragging) t.surfaceStrong else Color.Transparent)
-                        .combinedClickable(
+                        .trackPress(
+                            tr,
                             onLongClick = { onTrackMenu(MenuTarget(tr, playlistId, if (playlistId != null) i else -1)) },
+                            selecting = false,
                             onClick = { onPlay(tracks, i) },
                         ),
                     verticalAlignment = Alignment.CenterVertically,

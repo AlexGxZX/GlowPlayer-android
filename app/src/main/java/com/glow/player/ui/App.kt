@@ -89,6 +89,8 @@ sealed interface Route {
     data object Visualizer : Route
     /** Glow X: пластинка, на которой проверяются жесты и задержка звука. */
     data object HandLab : Route
+    /** Glow X: сохранённые петли. */
+    data object Moments : Route
     data class MoodR(val mood: com.glow.player.data.Mood) : Route
     data class PickTracks(val playlistId: String) : Route
     data object LyricsR : Route
@@ -327,6 +329,8 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
     // Glow X: вибрация одна на всё приложение, сила — из настроек.
     remember(context) { Buzz.init(context) }
     Buzz.level = settings.look.haptics
+    LiveButtons.on = settings.look.liveButtons
+    com.glow.player.playback.Hand.keepVoice = settings.look.keepVoice
 
     // ---------- Шрифт ----------
     val fontVersion by vm.fontVersion.collectAsStateWithLifecycle()
@@ -618,6 +622,17 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
         )
     }
 
+    // Glow X: куда улетает песня, которую бросили с обложки или из списка.
+    val handActions = remember(vm) {
+        HandActions(
+            toPlaylist = { t ->
+                if (com.glow.player.data.Yandex.isYm(t.id)) vm.notify("Песню из Яндекс Музыки нельзя добавить в плейлист Glow") else pickFor = listOf(t)
+            },
+            playNext = { vm.playNext(listOf(it)) },
+            toQueue = { vm.addToQueue(listOf(it)) },
+        )
+    }
+
     // Сколько места снизу занимают мини-плеер и панель вкладок.
     val toastTop = route == Route.Player || route == Route.Visualizer || route == Route.LyricsR || route == Route.Car || route == Route.VideoR || anyOverlay
     val toastLift = (if (route == Route.Library && settings.bottomNav) GlassNavHeight else 0.dp) + when {
@@ -631,6 +646,7 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
     MaterialTheme(colorScheme = colorScheme) {
         CompositionLocalProvider(
             LocalUi provides ui,
+            LocalHandActions provides handActions,
             LocalDepthTilt provides depthTilt,
             LocalContentColor provides tokens.text,
             LocalTextStyle provides LocalTextStyle.current.copy(fontFamily = fontFamily),
@@ -702,6 +718,7 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
                                     onOpenSmart = { go(Route.Smart(it)) },
                                     onOpenCustomSmart = { go(Route.CustomSmartR(it)) },
                                     onOpenSmartBuilder = { go(Route.SmartList) },
+                                    onOpenMoments = { go(Route.Moments) },
                                     onCreatePlaylist = {
                                         nameRequest = NameRequest("Новый плейлист", "", "Создать") { name -> vm.createPlaylist(name) }
                                     },
@@ -862,6 +879,7 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
                             }
                             Route.Visualizer -> VisualizerScreen(vm = vm, player = player, bitmap = coverBitmap, onClose = ::back)
                             Route.HandLab -> HandLabScreen(vm, player, coverBitmap, onBack = ::back)
+                            Route.Moments -> MomentsScreen(vm, onBack = ::back, onOpenPlayer = { go(Route.Player) }, onRename = { nameRequest = it })
                             Route.Missing -> MissingScreen(vm, onBack = ::back)
                             Route.LyricsR -> LyricsScreen(
                                 vm = vm, player = player, bitmap = coverBitmap,
@@ -1088,6 +1106,7 @@ fun GlowApp(vm: MainViewModel = viewModel()) {
                     actions = actions,
                     onDismiss = { menu = null },
                 )
+                ThrowLayer()
                 SleepMenu(
                     visible = sleepMenu,
                     sleepAt = player.sleepAt,

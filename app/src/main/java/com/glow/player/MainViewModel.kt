@@ -345,6 +345,97 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     fun saveSmart(s: com.glow.player.data.CustomSmart) { viewModelScope.launch { smartStore.put(s) } }
     fun deleteSmart(id: String) { viewModelScope.launch { smartStore.delete(id) } }
 
+    // ---------- Glow X: «Моменты» ----------
+
+    private val momentStore = com.glow.player.data.MomentStore(app)
+    val moments: StateFlow<List<com.glow.player.data.Moment>> = momentStore.list
+    private val _momentOn = MutableStateFlow<String?>(null)
+    /** Какой момент сейчас повторяется. */
+    val momentOn: StateFlow<String?> = _momentOn
+    private var momentJob: Job? = null
+
+    fun saveMoment(track: Track, span: com.glow.player.data.LoopSpan) {
+        if (moments.value.any { it.same(track.id, span) }) { _messages.tryEmit("Этот момент уже сохранён"); return }
+        val part = com.glow.player.data.SongMaps.current.value?.takeIf { it.first == track.id }?.second
+            ?.partAt(((span.from + span.to) / 2000).toFloat())?.kind?.title ?: "Момент"
+        momentStore.add(
+            com.glow.player.data.Moment(
+                java.util.UUID.randomUUID().toString(), track.id, track.title, track.artist, span.from, span.to,
+                "$part · ${com.glow.player.ui.formatTime(span.from.toLong())}", System.currentTimeMillis(),
+            ),
+        )
+        _messages.tryEmit("Сохранено в «Моменты»")
+    }
+
+    fun renameMoment(id: String, name: String) { if (name.isNotBlank()) momentStore.rename(id, name.trim()) }
+    fun deleteMoment(id: String) {
+        if (_momentOn.value == id) stopMoment()
+        momentStore.delete(id)
+    }
+
+    /** Включить песню с этого места; [loop] — и повторять отрезок, пока не остановят. */
+    fun playMoment(m: com.glow.player.data.Moment, loop: Boolean) {
+        stopMoment()
+        val c = controller ?: return
+        val key = m.trackId.toString()
+        val track = byId[key]
+        if (track == null && c.currentMediaItem?.mediaId != key) { _messages.tryEmit("Этой песни сейчас нет на телефоне"); return }
+        if (loop && cast.state.value != null) { _messages.tryEmit("Моменты повторяются только на самом телефоне"); return }
+        val at = m.from.toLong()
+        if (c.currentMediaItem?.mediaId == key) c.seekTo(at)
+        else {
+            val i = (0 until c.mediaItemCount).firstOrNull { c.getMediaItemAt(it).mediaId == key }
+            if (i != null) c.seekTo(i, at)
+            else if (c.mediaItemCount == 0) { play(listOf(track!!), 0); c.seekTo(at) }
+            else {
+                val next = c.currentMediaItemIndex + 1
+                if (c.shuffleModeEnabled && next == c.mediaItemCount) GlowShuffleOrder.insertAfter = next to 1
+                c.addMediaItem(next, item(track!!))
+                c.seekTo(next, at)
+            }
+        }
+        wake(c)
+        c.play()
+        if (!loop) return
+        _momentOn.value = m.id
+        momentJob = viewModelScope.launch {
+            try {
+                val hand = com.glow.player.playback.Hand
+                val ab = com.glow.player.playback.AbLoop
+                val started = kotlinx.coroutines.withTimeoutOrNull(6000) { while (c.currentMediaItem?.mediaId != key || !c.isPlaying) delay(30); true } == true
+                if (!started) return@launch
+                val span = com.glow.player.data.LoopSpan(m.from, m.to)
+                var byHand = hand.touch() == null
+                if (byHand) {
+                    hand.loop(span)
+                    byHand = kotlinx.coroutines.withTimeoutOrNull(3200) { while (!hand.active) delay(30); true } == true
+                }
+                if (!byHand) {
+                    hand.release()
+                    // Повтор плеера короче полсекунды не бывает: берём несколько кругов подряд.
+                    val rounds = kotlin.math.ceil(ab.MIN_MS / m.lengthMs).coerceAtLeast(1.0)
+                    ab.set(at, (m.from + m.lengthMs * rounds).toLong())
+                }
+                while (c.currentMediaItem?.mediaId == key && c.playWhenReady &&
+                    (if (byHand) hand.state.value.mode == com.glow.player.playback.HandMode.LOOP else ab.state.value.on)
+                ) delay(150)
+                if (!byHand) ab.clear()
+            } finally {
+                if (_momentOn.value == m.id) _momentOn.value = null
+            }
+        }
+    }
+
+    fun stopMoment() {
+        val on = _momentOn.value != null
+        momentJob?.cancel()
+        momentJob = null
+        _momentOn.value = null
+        if (!on) return
+        com.glow.player.playback.Hand.release()
+        com.glow.player.playback.AbLoop.clear()
+    }
+
     fun runSmart(s: com.glow.player.data.CustomSmart): List<Track> {
         val h = history.value
         val counts = store.playCounts()
@@ -468,6 +559,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { profiles.load() }
         viewModelScope.launch { ratingStore.load() }
         viewModelScope.launch { smartStore.load() }
+        viewModelScope.launch { momentStore.load() }
         viewModelScope.launch { themeStore.load() }
         // Проверка обновлений раз в 3 дня, если указан репозиторий (в фоне, после запуска).
         viewModelScope.launch {
@@ -1020,7 +1112,17 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         return out
     }
 
-    fun playNext(tracks: List<Track>) {
+    fun playNext(tracks: List<Track>) = playNext(tracks, if (tracks.size == 1) "Сыграет следующим" else "Сыграют следующими: ${tracks.size}")
+
+    /** Обложку бросили вверх: песня прозвучит ещё раз. Раньше этот свайп открывал очередь — первые разы напоминаем. */
+    fun playAgainNext(t: Track) {
+        val prefs = app.getSharedPreferences("hand", 0)
+        val told = prefs.getInt("queue_moved", 0)
+        if (told < 3) prefs.edit().putInt("queue_moved", told + 1).apply()
+        playNext(listOf(t), if (told < 3) "Сыграет ещё раз следующим. Очередь теперь — свайп вверх под обложкой" else "Сыграет ещё раз следующим")
+    }
+
+    private fun playNext(tracks: List<Track>, say: String) {
         val c = controller ?: return
         if (tracks.isEmpty()) return
         if (c.mediaItemCount == 0) return play(tracks, 0)
@@ -1028,7 +1130,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         val at = lastPinned(c) + 1
         if (c.shuffleModeEnabled && at == c.mediaItemCount) GlowShuffleOrder.insertAfter = at to tracks.size
         c.addMediaItems(at, tracks.map(::item))
-        _messages.tryEmit(if (tracks.size == 1) "Сыграет следующим" else "Сыграют следующими: ${tracks.size}")
+        _messages.tryEmit(say)
     }
 
     /** Номер последнего закреплённого сразу за текущим (или самого текущего) — в том порядке, в котором играет. */
@@ -1865,6 +1967,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
             runCatching { known.drop(id) }
         }
         if (forgotten.isNotEmpty()) {
+            momentStore.forget(forgotten.toSet())
             val ids = forgotten.map { it.toString() }.toSet()
             updateSettings { s -> s.copy(favorites = s.favorites - ids) }
         }
@@ -2556,6 +2659,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             store.remap(old, new)
             ratingStore.remap(old, new)
+            momentStore.remap(old, new)
             updateSettings { s ->
                 if (old.toString() in s.favorites) s.copy(favorites = s.favorites - old.toString() + new.toString()) else s
             }
@@ -2581,6 +2685,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
             store.forget(id)
             ratingStore.remove(id)
             updateSettings { s -> s.copy(favorites = s.favorites - id.toString()) }
+            momentStore.forget(setOf(id))
             known.drop(id)
             _missing.value = _missing.value.filter { it.known.id != id }
         }
@@ -2910,6 +3015,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun toggleFavorite(track: Track) {
+        if (track.id.toString() !in settings.value.favorites) com.glow.player.ui.LikePulse.mark()
         viewModelScope.launch { settingsRepo.toggleFavorite(track.id) }
     }
 

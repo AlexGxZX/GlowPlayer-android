@@ -17,7 +17,7 @@ internal object EnStrings {
         part21(this)
         partNova(this)
         partVideo(this)
-        partHand(this)
+        partHand(this); partSong(this)
     }
     private fun part0(m: HashMap<String, String>) {
         m["\nсейчас: #"] = "\nNow: #"
@@ -188,7 +188,6 @@ internal object EnStrings {
         m["два нажатия"] = "Two taps"
         m["две панели на широком экране"] = "Two panes on wide screens"
         m["движение"] = "Motion"
-        m["двойной тап — в избранное, свайп вверх — очередь"] = "Double tap — favorite, swipe up — queue"
         m["день"] = "Day"
         m["динамик"] = "Speaker"
         m["динамик телефона"] = "Phone speaker"
@@ -1841,7 +1840,6 @@ internal object EnStrings {
         m["откроется меню: играть следующим, в плейлист, своя обложка, текст, информация о файле."] = "A menu opens: play next, add to playlist, custom cover, lyrics, file info."
         m["нажми — откроется большой плеер."] = "Tap to open the full player."
         m["обложка понимает жесты"] = "The cover understands gestures"
-        m["вбок — другой трек, вверх — очередь, двойное нажатие — в избранное."] = "Swipe sideways for another track, up for the queue, double tap to add to favorites."
         m["остальное — в «#»"] = "The rest is under “#”"
         m["таймер сна, эквалайзер, скорость, текст и всё, что можно сделать с треком."] = "Sleep timer, equalizer, speed, lyrics and everything you can do with a track."
         m["стили, звук, медиатека. сверху есть поиск, а значок «#» объясняет непонятное. тур можно повторить: «#» → «#»."] = "Styles, sound, library. There is a search at the top, and the “#” mark explains things. You can repeat the tour: “#” → “#”."
@@ -1924,5 +1922,52 @@ internal object EnStrings {
         m["нет доступа"] = "no access"
         m["начать"] = "Start"
         m["сначала включи музыку"] = "Play music first"
+    }
+
+    // Glow X: песня в руках, «Моменты», бросок в списках.
+    private fun partSong(m: HashMap<String, String>) {
+        m["ещё треки"] = "More tracks"
+        m["песня в руках"] = "Song in your hands"
+        m["общий выключатель. двойное нажатие — в избранное, свайп вверх под обложкой — очередь"] = "Main switch. Double tap adds to favorites, swipe up below the cover opens the queue"
+        m["по кругу у края обложки — перемотка со звуком, резкий рывок — к припеву"] = "Circle along the edge of the cover to seek with sound; a hard flick jumps to the chorus"
+        m["один круг"] = "One turn"
+        m["бросок обложки"] = "Throw the cover"
+        m["вверх — ещё раз следующей, вниз — в плейлист. без него вверх — очередь"] = "Up plays it again next, down adds to a playlist. When off, up opens the queue"
+        m["два пальца: slowed и nightcore"] = "Two fingers: slowed and nightcore"
+        m["развёл — медленнее, свёл — быстрее, отпустил — как было"] = "Spread for slower, pinch for faster, let go to return"
+        m["сохранять голос"] = "Keep the voice"
+        m["меняется только темп. выключи, чтобы голос становился ниже и выше, как в настоящих slowed и nightcore"] = "Only the tempo changes. Turn it off to let the voice go lower and higher, like real slowed and nightcore"
+        m["удержи обложку — кусок повторяется в такт, веди вбок — длиннее или короче"] = "Hold the cover to repeat a piece on the beat; slide sideways to make it longer or shorter"
+        m["бросок в списках"] = "Throw in lists"
+        m["удержи песню и брось: вверх — в очередь, вниз — в плейлист, вбок — следующей. отпустил на месте — меню"] = "Hold a song and throw it: up to the queue, down to a playlist, sideways to play next. Let go in place for the menu"
+        m["живые кнопки"] = "Live buttons"
+        m["громкость щёлкает, перемотка цепляется за припев, лайк бьётся как сердце"] = "Volume clicks, seeking snaps to the chorus, a like beats like a heart"
+        m["пластинка для проверки жестов и замеры, успевает ли звук"] = "A record to test the gestures, plus timings that show whether the sound keeps up"
+        m["вбок — другой трек, по кругу у края — перемотка, удержание — петля в такт, двойное нажатие — в избранное. очередь — свайп вверх под обложкой."] = "Sideways for another track, circle along the edge to seek, hold for a loop on the beat, double tap to add to favorites. Swipe up below the cover for the queue."
+        m["песня поднимется: брось вверх — в очередь, вниз — в плейлист, вбок — следующей. отпустишь на месте — откроется меню."] = "The song lifts up: throw it up to the queue, down to a playlist, sideways to play next. Let go in place to open the menu."
+        m["ещё раз"] = "Again"
+        m["без звука"] = "no sound"
+        m["в моменты"] = "To Moments"
+        m["моменты"] = "Moments"
+        m["момент"] = "Moment"
+        m["любимые места песен: удержи обложку плеера"] = "Favorite spots in songs: hold the player cover"
+        m["сохранённых мест: #"] = "Saved spots: #"
+        m["здесь живут любимые места песен. в плеере удержи палец на обложке: кусок начнёт повторяться ровно в такт. отпусти и нажми «#»."] = "Favorite spots in songs live here. In the player, hold a finger on the cover and a piece starts repeating right on the beat. Let go and tap «#»."
+        m["файла сейчас нет"] = "The file is missing right now"
+        m["повторять"] = "Repeat"
+        m["открыть песню с этого места"] = "Open the song from here"
+        m["сохранено в «#»"] = "Saved to «#»"
+        m["этот момент уже сохранён"] = "This moment is already saved"
+        m["этой песни сейчас нет на телефоне"] = "This song is not on the phone right now"
+        m["моменты повторяются только на самом телефоне"] = "Moments repeat only on the phone itself"
+        m["сыграет ещё раз следующим"] = "Will play again next"
+        m["сыграет ещё раз следующим. очередь теперь — свайп вверх под обложкой"] = "Will play again next. The queue is now a swipe up below the cover"
+        m["песню из яндекс музыки нельзя добавить в плейлист glow"] = "A Yandex Music song can't be added to a Glow playlist"
+        m["сыграет следующей"] = "Will play next"
+        m["вбок — сыграет следующей"] = "Sideways to play next"
+        m["веди палец по кругу у самого края обложки, как по пластинке. медленно — слышно каждый звук, и место находится точно. крутанёшь резко и отпустишь — песня прыгнет к следующему припеву, а против часовой стрелки — к прошлому.\n\nу песен из яндекс музыки диск крутится без звука и без припевов."] = "Drag your finger in a circle along the very edge of the cover, like on a record. Slowly, you hear every sound and find the exact spot. Flick it and let go, and the song jumps to the next chorus, or counterclockwise to the previous one.\n\nFor Yandex Music songs the disc turns without sound or choruses."
+        m["когда песню просто замедляют, голос становится ниже, а когда ускоряют — выше. так звучат настоящие slowed и nightcore.\n\nс этой настройкой меняется только темп, а голос остаётся собой. на ударных при сильном замедлении может быть слышен лёгкий отзвук."] = "When a song is simply slowed down the voice gets lower, and when sped up it gets higher. That is how real slowed and nightcore sound.\n\nWith this setting only the tempo changes and the voice stays itself. On drums, a strong slowdown may leave a slight echo."
+        m["удержи палец на обложке: такт песни начнёт повторяться. веди вправо — петля вдвое длиннее, влево — вдвое короче. отпустишь — песня пойдёт дальше, а понравившийся кусок можно сохранить кнопкой «#».\n\nсохранённое лежит в медиатеке: «#» → «#»."] = "Hold a finger on the cover and a bar of the song starts repeating. Slide right to double the loop, left to halve it. Let go and the song goes on, and you can save the piece you liked with «#».\n\nSaved pieces are in the library: «#» → «#»."
+        m["кнопки громкости щёлкают на каждом делении, пока открыт glow. ручка перемотки сама встаёт на начало припева. лайк отдаётся двумя ударами, как сердце.\n\nсила вибрации — «#»."] = "Volume buttons click on every step while Glow is open. The seek handle settles on the start of a chorus by itself. A like answers with two beats, like a heart.\n\nVibration strength is under «#»."
     }
 }

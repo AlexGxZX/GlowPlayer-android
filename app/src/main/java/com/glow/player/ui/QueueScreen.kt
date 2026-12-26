@@ -138,7 +138,7 @@ fun QueueScreen(vm: MainViewModel, player: PlayerUi, autoContinue: Boolean, onBa
                         modifier = Modifier.padding(start = 12.dp),
                     )
                 }
-                Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                androidx.compose.foundation.layout.FlowRow(Modifier.heightIn(min = 48.dp), verticalArrangement = Arrangement.Center) {
                     if (hasPrevious) {
                         Text(
                             if (swiss) "ПРОШЛАЯ" else "Прошлая очередь",
@@ -359,7 +359,7 @@ fun QueueScreen(vm: MainViewModel, player: PlayerUi, autoContinue: Boolean, onBa
                         Text("Когда очередь кончится — из треков на устройстве", color = t.muted, fontSize = 12.sp)
                     }
                     Text(
-                        if (swiss) "ЕЩЁ" else "Добавить ещё",
+                        if (swiss) "ЕЩЁ" else "Ещё треки",
                         color = ui.accentText,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,

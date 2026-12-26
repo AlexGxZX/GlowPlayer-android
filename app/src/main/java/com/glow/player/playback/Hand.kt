@@ -73,6 +73,12 @@ object Hand {
     /** Петля в [beats] долей вокруг текущего места. Повторный вызов меняет длину. */
     fun loop(beats: Int) = control?.loop(beats)
 
+    /** Петля по готовому отрезку — сохранённый момент. */
+    fun loop(span: LoopSpan) = control?.loop(span)
+
+    /** Slowed и nightcore меняют только темп, голос не едет вверх и вниз. */
+    @Volatile var keepVoice = true
+
     /** Отпустили. [chorus]: 1 — прыгнуть к следующему припеву, −1 — к прошлому. Возвращает, вышел ли прыжок. */
     fun release(chorus: Int = 0): Boolean = control?.release(chorus) == true
 
@@ -104,6 +110,7 @@ internal class HandControl(
     /** Что просят, пока звук ещё не готов. */
     private var wanted = HandMode.NONE
     private var wantedLoop = 0
+    private var wantedSpan: LoopSpan? = null
     private var wantedRate = 1.0
     private var wantedSince = 0L
     /** Средняя задержка перемотки плеера, сек: на столько вперёд ставим его при возврате. */
@@ -203,6 +210,7 @@ internal class HandControl(
         val m = mixer ?: return
         returning = false
         m.unloop()
+        m.keepVoice = wanted == HandMode.STRETCH && Hand.keepVoice
         finger = m.position
         when (wanted) {
             HandMode.DISC -> m.follow(finger, 0.0)
@@ -231,13 +239,30 @@ internal class HandControl(
 
     fun loop(beats: Int) {
         wantedLoop = beats
+        wantedSpan = null
         if (wanted != HandMode.LOOP) return grab(HandMode.LOOP)
         if (sounding) setLoop(beats)
+    }
+
+    fun loop(span: LoopSpan) {
+        wantedSpan = span
+        if (wanted != HandMode.LOOP) return grab(HandMode.LOOP)
+        if (sounding) setLoop(0)
     }
 
     private fun setLoop(beats: Int) {
         val m = mixer ?: return
         val now = m.position - offset
+        wantedSpan?.let { s ->
+            if (now * 1000 !in s.from - 20..s.to) {
+                m.place(offset + s.from / 1000, if (wasPlaying) base else 1.0)
+                tape?.aim(offset + s.from / 1000)
+            }
+            m.run(if (wasPlaying) base else 1.0)
+            m.loop(offset + s.from / 1000, offset + s.to / 1000)
+            Hand._state.value = Hand.State(HandMode.LOOP, s)
+            return
+        }
         val id = item?.mediaId?.toLongOrNull()
         val span = SongMaps.current.value?.takeIf { it.first == id }?.second?.loopAt(now, beats) ?: run {
             // Карты ещё нет: длину берём по темпу, если он известен.

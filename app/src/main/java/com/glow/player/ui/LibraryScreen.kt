@@ -46,6 +46,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material3.Icon
@@ -135,6 +136,7 @@ fun LibraryScreen(
     ratings: Map<Long, Int> = emptyMap(),
     onOpenCustomSmart: (String) -> Unit = {},
     onOpenSmartBuilder: () -> Unit = {},
+    onOpenMoments: () -> Unit = {},
     onDeleteTracks: (List<Track>) -> Unit = {},
     /** 1.10: нажатие на альбом, исполнителя, жанр или папку открывает их экран. */
     onOpenGroup: (String) -> Unit = {},
@@ -438,6 +440,20 @@ fun LibraryScreen(
                         }
                     } else {
                         item(key = "moods", contentType = "moods") { MoodGrid(moodCounts, onOpenMood) }
+                    }
+                    item(key = "moments", contentType = "group") {
+                        val moments by vm.moments.collectAsStateWithLifecycle()
+                        Row(Modifier.fillMaxWidth().height(70.dp).clickable(onClick = onOpenMoments), verticalAlignment = Alignment.CenterVertically) {
+                            TileIcon(Icons.Rounded.Repeat, filled = true)
+                            Spacer(Modifier.width(14.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text("Моменты", color = t.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    if (moments.isEmpty()) "Любимые места песен: удержи обложку плеера" else "Сохранённых мест: ${moments.size}",
+                                    color = t.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
                     item(key = "smart-title", contentType = "title") { SectionTitle("Умные подборки") }
                     items(SmartKind.entries, key = { "smart-${it.name}" }, contentType = { "group" }) { kind ->
@@ -886,7 +902,7 @@ fun TrackRow(
                     .fillMaxWidth()
                     .height(60.dp)
                     .background(if (current) t.text else Color.Transparent)
-                    .combinedClickable(onLongClick = onLongClick, onClick = onClick)
+                    .trackPress(track, onLongClick, checked != null, onClick)
                     .padding(horizontal = if (current) 8.dp else 0.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -928,7 +944,7 @@ fun TrackRow(
             .fillMaxWidth()
             .height(rowH)
             .clip(RoundedCornerShape(14.dp))
-            .combinedClickable(onLongClick = onLongClick, onClick = onClick),
+            .trackPress(track, onLongClick, checked != null, onClick),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         when (ui.look.rowKind) {
@@ -1363,7 +1379,7 @@ fun FilterChip(label: String, on: Boolean, onClick: () -> Unit) {
 private fun TrackTile(track: Track, current: Boolean, playing: Boolean, modifier: Modifier, onLongClick: () -> Unit, onClick: () -> Unit) {
     val ui = LocalUi.current
     val t = ui.t
-    Column(modifier.clip(RoundedCornerShape(t.radius)).combinedClickable(onLongClick = onLongClick, onClick = onClick)) {
+    Column(modifier.clip(RoundedCornerShape(t.radius)).trackPress(track, onLongClick, false, onClick)) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
             CoverArt(track, Modifier.fillMaxSize(), RoundedCornerShape(t.coverRadius.coerceAtMost(22.dp)), size = 320)
             if (current) Box(

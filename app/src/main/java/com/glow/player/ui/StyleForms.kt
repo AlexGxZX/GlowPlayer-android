@@ -209,11 +209,12 @@ private fun ColumnScope.FormBody(
     onLyrics: () -> Unit,
 ) {
     val track = player.current
+    val hand = Modifier.coverHand(vm, track, liked, onQueue)
     val align: Alignment.Horizontal = if (spec.start) Alignment.Start else Alignment.CenterHorizontally
 
     if (spec.cover == CoverPos.SMALL_LEFT) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            FormCover(spec.cover, track, bitmap, player.isPlaying, engine, tilt, Modifier.size(150.dp))
+            FormCover(spec.cover, track, bitmap, player.isPlaying, engine, tilt, Modifier.size(150.dp), hand)
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f)) { FormInfo(spec, vm, track, liked) }
         }
@@ -222,9 +223,9 @@ private fun ColumnScope.FormBody(
             if (spec.infoFirst) {
                 FormInfo(spec, vm, track, liked)
                 Spacer(Modifier.height(18.dp))
-                FormCover(spec.cover, track, bitmap, player.isPlaying, engine, tilt, Modifier.fillMaxWidth(0.8f))
+                FormCover(spec.cover, track, bitmap, player.isPlaying, engine, tilt, Modifier.fillMaxWidth(0.8f), hand)
             } else {
-                FormCover(spec.cover, track, bitmap, player.isPlaying, engine, tilt, Modifier.fillMaxWidth(0.8f))
+                FormCover(spec.cover, track, bitmap, player.isPlaying, engine, tilt, Modifier.fillMaxWidth(0.8f), hand)
                 Spacer(Modifier.height(18.dp))
                 FormInfo(spec, vm, track, liked)
             }
@@ -282,11 +283,11 @@ private fun FormInfo(spec: FormSpec, vm: MainViewModel, track: Track?, liked: Bo
 
 /** Обложка для выбранной позиции. Сцена (пластинка, кассета и т.д.), если она у стиля есть. */
 @Composable
-private fun FormCover(pos: CoverPos, track: Track?, bitmap: ImageBitmap?, playing: Boolean, engine: BeatEngine, tilt: State<Offset>, modifier: Modifier) {
+private fun FormCover(pos: CoverPos, track: Track?, bitmap: ImageBitmap?, playing: Boolean, engine: BeatEngine, tilt: State<Offset>, modifier: Modifier, hand: Modifier) {
     val ui = LocalUi.current
     val t = ui.t
     // Движение обложки (параллакс, дыхание, удар) — то же, что в AuraPlayer.
-    val moved = modifier.coverMotion(ui.layout.motion, playing, ui.animations, { engine.pulse.floatValue }, tilt)
+    val moved = modifier.coverMotion(ui.layout.motion, playing, ui.animations, { engine.pulse.floatValue }, tilt).then(hand)
     // Партиклы вокруг обложки — как в AuraPlayer; слой не двигается вместе с обложкой.
     Box(contentAlignment = Alignment.Center) {
         if (ui.particles) {

@@ -11,7 +11,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -165,7 +164,7 @@ private fun PK.M3Cover(modifier: Modifier, shape: Shape) {
         CoverParticles(playing, ui.palette.particles)
         CoverArt(
             track,
-            Modifier.fillMaxSize().styleCoverMotion(playing).swipeTracks(vm::next, vm::previous).coverGestures(liked, { track?.let(vm::toggleFavorite) }, onQueue),
+            Modifier.fillMaxSize().styleCoverMotion(playing).coverHand(vm, track, liked, onQueue),
             shape, bitmap = bitmap, size = 768,
         )
     }
@@ -186,7 +185,7 @@ private fun TonalIcon(icon: ImageVector, desc: String, size: Dp = 48.dp, iconSiz
             .background(if (active) lerp(t.surfaceStrong, ui.accent, 0.35f) else t.surface),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, contentDescription = desc, tint = if (active) t.text else t.text.copy(alpha = 0.9f), modifier = Modifier.size(iconSize))
+        Icon(icon, contentDescription = desc, tint = if (active) t.text else t.text.copy(alpha = 0.9f), modifier = Modifier.size(iconSize).likeBeat(icon))
         HintBubble(desc, hint) { hint = false }
     }
 }
@@ -215,7 +214,7 @@ private fun PK.M3Slider() {
             .fillMaxWidth()
             .height(40.dp)
             .pointerInput(Unit) { detectTapGestures { vm.seekTo((it.x / size.width).coerceIn(0f, 1f)) } }
-            .pointerInput(Unit) { detectHorizontalDragGestures { c, _ -> vm.seekTo((c.position.x / size.width).coerceIn(0f, 1f)) } },
+            .pointerInput(Unit) { dragSeek { vm.seekTo(it) } },
     ) {
         val h = 14.dp.toPx()
         val y = size.height / 2
@@ -242,7 +241,7 @@ internal fun PK.WavyProgress(height: Dp = 40.dp) {
             .fillMaxWidth()
             .height(height)
             .pointerInput(Unit) { detectTapGestures { vm.seekTo((it.x / size.width).coerceIn(0f, 1f)) } }
-            .pointerInput(Unit) { detectHorizontalDragGestures { c, _ -> vm.seekTo((c.position.x / size.width).coerceIn(0f, 1f)) } },
+            .pointerInput(Unit) { dragSeek { vm.seekTo(it) } },
     ) {
         val y = size.height / 2
         val x = size.width * p.fraction
@@ -475,7 +474,7 @@ private fun MorphKey(icon: ImageVector, desc: String, height: Dp, width: Dp, act
             .background(if (active) lerp(t.surfaceStrong, ui.accent, 0.4f) else t.surface)
             .clickable(interactionSource = src, indication = androidx.compose.material3.ripple(), role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
-    ) { Icon(icon, desc, tint = t.text, modifier = Modifier.size(26.dp)) }
+    ) { Icon(icon, desc, tint = t.text, modifier = Modifier.size(26.dp).likeBeat(icon)) }
 }
 
 // ------------------------------------------------------------------ Tonal Cards

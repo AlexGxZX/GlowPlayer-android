@@ -209,8 +209,6 @@ fun HandLabScreen(vm: MainViewModel, player: PlayerUi, bitmap: ImageBitmap?, onB
     }
 }
 
-private fun loopName(beats: Int) = when (beats) { 1 -> "1 доля"; 2 -> "2 доли"; 4 -> "Такт"; else -> "${beats / 4} такта" }
-
 @Composable
 private fun Step(title: String, text: String) {
     val t = LocalUi.current.t
@@ -313,18 +311,6 @@ private fun Record(
                 drawArc(ui.accent, -90f, 360f * k, false, Offset(w, w), Size(size.width - 2 * w, size.height - 2 * w), style = Stroke(w, cap = StrokeCap.Round))
             }
         }
-    }
-}
-
-/** Прошлая доля под пальцем: на каждой новой — щелчок. */
-private class BeatTicks {
-    private var last = Int.MIN_VALUE
-
-    fun at(sec: Double, map: SongMap?, turn: Double) {
-        val i = if (map != null && map.rhythmic) java.util.Arrays.binarySearch(map.beats, sec.toFloat()).let { if (it < 0) -it - 2 else it }
-        else Math.floor(sec / turn * 8).toInt()
-        if (last != Int.MIN_VALUE && i != last) Buzz.play(Buzz.Touch.TICK, if (map != null && map.rhythmic && Math.floorMod(i - map.bar, 4) == 0) 1f else 0.55f)
-        last = i
     }
 }
 

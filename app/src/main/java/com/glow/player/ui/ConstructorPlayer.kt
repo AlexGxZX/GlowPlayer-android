@@ -9,7 +9,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -464,7 +463,7 @@ internal fun coverShapeOf(kind: CoverShape, radius: Int, styleRadius: Dp): Shape
 private fun ShapedCover(k: PK, modifier: Modifier, shape: Shape) = with(k) {
     val ui = LocalUi.current
     val t = ui.t
-    val gestures = Modifier.swipeTracks(vm::next, vm::previous).coverGestures(liked, { track?.let(vm::toggleFavorite) }, onQueue)
+    val gestures = Modifier.coverHand(vm, track, liked, onQueue)
     val spin = ui.look.coverShape == CoverShape.CIRCLE && ui.look.pstyle.coverAnim == CoverAnim.ROTATE
     when {
         ui.look.coverShape == CoverShape.VINYL -> {
@@ -524,7 +523,7 @@ private fun SideBtn(k: PK, b: SideButton, sc: Float = 1f) = with(k) {
 private fun CIco(icon: ImageVector, desc: String, tint: Color, size: Dp = 24.dp, box: Dp = 48.dp, onClick: () -> Unit) {
     var hint by remember { mutableStateOf(false) }
     Box(Modifier.size(box).tourSpot(spotOf(desc)).pressable(bounded = false, onLongClick = { hint = true }, onClick = onClick), contentAlignment = Alignment.Center) {
-        Icon(icon, contentDescription = desc, tint = tint, modifier = Modifier.size(size))
+        Icon(icon, contentDescription = desc, tint = tint, modifier = Modifier.size(size).likeBeat(icon))
         HintBubble(desc, hint) { hint = false }
     }
 }
@@ -543,7 +542,7 @@ internal fun ConstructorSeek(
             .height((24 + thick * 2).coerceAtLeast(36).dp)
             .graphicsLayer()
             .pointerInput(Unit) { detectTapGestures { onSeek((it.x / size.width).coerceIn(0f, 1f)) } }
-            .pointerInput(Unit) { detectHorizontalDragGestures { c, _ -> onSeek((c.position.x / size.width).coerceIn(0f, 1f)) } },
+            .pointerInput(Unit) { dragSeek { onSeek(it) } },
     ) {
         val y = size.height / 2
         val x = size.width * progress.coerceIn(0f, 1f)

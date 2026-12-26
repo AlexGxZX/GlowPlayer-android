@@ -8,10 +8,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -48,7 +45,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -61,7 +57,6 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -84,11 +79,29 @@ import androidx.compose.runtime.LaunchedEffect
 import com.glow.player.data.Diag
 import androidx.compose.ui.geometry.Offset
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
-import kotlin.math.abs
 
 @Composable
 fun PlayerScreen(
+    vm: MainViewModel,
+    player: PlayerUi,
+    bitmap: ImageBitmap?,
+    liked: Boolean,
+    onClose: () -> Unit,
+    onQueue: () -> Unit,
+    onMore: () -> Unit,
+    onLyrics: () -> Unit = {},
+    onOpenAlbum: () -> Unit = {},
+) {
+    val queue by rememberUpdatedState(onQueue)
+    Box(Modifier.fillMaxSize().queueSwipe(LocalUi.current.coverGestures) { queue() }) {
+        PlayerBody(vm, player, bitmap, liked, onClose, onQueue, onMore, onLyrics, onOpenAlbum)
+        // Подпись жеста — под верхней строкой, как и сообщения.
+        HandHud(vm, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 64.dp))
+    }
+}
+
+@Composable
+private fun PlayerBody(
     vm: MainViewModel,
     player: PlayerUi,
     bitmap: ImageBitmap?,
@@ -229,92 +242,6 @@ private fun GlassProgress(vm: MainViewModel, seed: Long = 0L) {
     }
 }
 
-/** Свайп по обложке влево/вправо — следующий/предыдущий трек. */
-@Composable
-internal fun Modifier.swipeTracks(onNext: () -> Unit, onPrev: () -> Unit): Modifier {
-    val scope = rememberCoroutineScope()
-    val offset = remember { Animatable(0f) }
-    val threshold = with(LocalDensity.current) { 80.dp.toPx() }
-    val next by rememberUpdatedState(onNext)
-    val prev by rememberUpdatedState(onPrev)
-    return this
-        .graphicsLayer {
-            translationX = offset.value
-            rotationZ = offset.value / 60f
-            alpha = 1f - (abs(offset.value) / (threshold * 4)).coerceIn(0f, 0.4f)
-        }
-        .pointerInput(Unit) {
-            detectHorizontalDragGestures(
-                onDragEnd = {
-                    val v = offset.value
-                    if (v < -threshold) next() else if (v > threshold) prev()
-                    scope.launch { offset.animateTo(0f, tween(260)) }
-                },
-                onDragCancel = { scope.launch { offset.animateTo(0f, tween(200)) } },
-            ) { change, drag ->
-                change.consume()
-                scope.launch { offset.snapTo(offset.value + drag) }
-            }
-        }
-}
-
-/**
- * Жесты на обложке: двойной тап — в избранное (с сердцем-вспышкой), свайп вверх — очередь.
- * Выключаются в настройках.
- */
-@Composable
-internal fun Modifier.coverGestures(liked: Boolean, onLike: () -> Unit, onSwipeUp: () -> Unit): Modifier {
-    val ui = LocalUi.current
-    if (!ui.coverGestures) return this
-    val scope = rememberCoroutineScope()
-    val burst = remember { Animatable(0f) }
-    val like by rememberUpdatedState(onLike)
-    val up by rememberUpdatedState(onSwipeUp)
-    val isLiked by rememberUpdatedState(liked)
-    val threshold = with(LocalDensity.current) { 90.dp.toPx() }
-    return this
-        .tourSpot("cover")
-        .pointerInput(Unit) {
-            detectTapGestures(onDoubleTap = {
-                if (!isLiked) like()
-                Buzz.play(Buzz.Touch.THUD)
-                scope.launch {
-                    burst.snapTo(0.001f)
-                    burst.animateTo(1f, tween(750))
-                    burst.snapTo(0f)
-                }
-            })
-        }
-        .pointerInput(Unit) {
-            var total = 0f
-            detectVerticalDragGestures(
-                onDragStart = { total = 0f },
-                onDragEnd = { if (total < -threshold) up() },
-            ) { change, dy ->
-                total += dy
-                change.consume()
-            }
-        }
-        .drawWithContent {
-            drawContent()
-            val p = burst.value
-            if (p > 0f) {
-                val k = 1f - (1f - p) * (1f - p)
-                val sz = size.minDimension * (0.16f + 0.14f * k)
-                val cx = size.width / 2f
-                val cy = size.height / 2f
-                val heart = androidx.compose.ui.graphics.Path().apply {
-                    moveTo(cx, cy + sz * 0.9f)
-                    cubicTo(cx - sz * 1.4f, cy + sz * 0.1f, cx - sz * 0.9f, cy - sz * 1.1f, cx, cy - sz * 0.4f)
-                    cubicTo(cx + sz * 0.9f, cy - sz * 1.1f, cx + sz * 1.4f, cy + sz * 0.1f, cx, cy + sz * 0.9f)
-                    close()
-                }
-                val a = if (p < 0.6f) 1f else (1f - (p - 0.6f) / 0.4f)
-                drawPath(heart, Color.White.copy(alpha = 0.92f * a))
-            }
-        }
-}
-
 // =====================================================================
 // Aura / Dynamic Art / Dark Premium / Clean Light — общий макет, разные токены
 // =====================================================================
@@ -396,7 +323,7 @@ private fun AuraPlayer(
                     }
             ) {
                 CoverArt(
-                    track, Modifier.matchParentSize().swipeTracks(vm::next, vm::previous).coverGestures(liked, { track?.let(vm::toggleFavorite) }, onQueue),
+                    track, Modifier.matchParentSize().coverHand(vm, track, liked, onQueue),
                     androidx.compose.ui.graphics.RectangleShape, bitmap = bitmap, size = 768,
                     imageModifier = Modifier.kenBurns(kenBurns),
                 )
@@ -496,16 +423,16 @@ private fun AuraPlayer(
                                 animate = ui.animations,
                                 modifier = Modifier
                                     .matchParentSize()
-                                    .swipeTracks(vm::next, vm::previous).coverGestures(liked, { track?.let(vm::toggleFavorite) }, onQueue),
+                                    .coverHand(vm, track, liked, onQueue),
                             )
                             holo -> HoloCover(
                                 track, bitmap, tilt, ui.animations,
-                                Modifier.matchParentSize().swipeTracks(vm::next, vm::previous).coverGestures(liked, { track?.let(vm::toggleFavorite) }, onQueue),
+                                Modifier.matchParentSize().coverHand(vm, track, liked, onQueue),
                                 imageModifier = Modifier.kenBurns(kenBurns),
                             )
                             organic -> OrganicCover(
                                 track, bitmap, ui.animations,
-                                Modifier.matchParentSize().swipeTracks(vm::next, vm::previous).coverGestures(liked, { track?.let(vm::toggleFavorite) }, onQueue),
+                                Modifier.matchParentSize().coverHand(vm, track, liked, onQueue),
                                 imageModifier = Modifier.kenBurns(kenBurns),
                             )
                             else -> StyledCover(
@@ -516,7 +443,7 @@ private fun AuraPlayer(
                                 kenBurns = kenBurns,
                                 modifier = Modifier
                                     .matchParentSize()
-                                    .swipeTracks(vm::next, vm::previous).coverGestures(liked, { track?.let(vm::toggleFavorite) }, onQueue),
+                                    .coverHand(vm, track, liked, onQueue),
                             )
                         }
                     }
@@ -854,7 +781,7 @@ private fun SwissPlayer(
                             scaleX = 1f + 0.02f * p
                             scaleY = 1f + 0.02f * p
                         }
-                        .swipeTracks(vm::next, vm::previous).coverGestures(liked, { track?.let(vm::toggleFavorite) }, onQueue),
+                        .coverHand(vm, track, liked, onQueue),
                     RoundedCornerShape(0.dp),
                     bitmap = bitmap,
                 )
@@ -1013,7 +940,7 @@ private fun GlassPlayer(
                         .glass(if (round) CircleShape else RoundedCornerShape(40.dp), 0.10f)
                         .padding(10.dp)
                 ) {
-                    CoverArt(track, Modifier.matchParentSize().swipeTracks(vm::next, vm::previous).coverGestures(liked, { track?.let(vm::toggleFavorite) }, onQueue), if (round) CircleShape else RoundedCornerShape(30.dp), bitmap = bitmap)
+                    CoverArt(track, Modifier.matchParentSize().coverHand(vm, track, liked, onQueue), if (round) CircleShape else RoundedCornerShape(30.dp), bitmap = bitmap)
                     Highlight(round)
                 }
             }

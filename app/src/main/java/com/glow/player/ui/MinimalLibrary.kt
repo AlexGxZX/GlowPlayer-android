@@ -3,7 +3,6 @@ package com.glow.player.ui
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -46,7 +45,7 @@ fun MinimalTrackRow(
 ) {
     val ui = LocalUi.current
     val t = ui.t
-    val click = Modifier.combinedClickable(onLongClick = onLongClick, onClick = onClick)
+    val click = Modifier.trackPress(track, onLongClick, checked != null, onClick)
     val hl = if (ui.traits.accent == AccentRule.NONE) t.text else ui.accentText
     val num = number.toString().padStart(3, '0')
     val right: @Composable () -> Unit = {

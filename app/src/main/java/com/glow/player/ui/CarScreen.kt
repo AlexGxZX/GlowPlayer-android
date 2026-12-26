@@ -114,6 +114,6 @@ private fun CarButton(icon: ImageVector, label: String, modifier: Modifier, onCl
             .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, label, tint = if (primary) Color.Black else if (active) ui.accent else Color.White, modifier = Modifier.size(if (primary) 72.dp else 52.dp))
+        Icon(icon, label, tint = if (primary) Color.Black else if (active) ui.accent else Color.White, modifier = Modifier.size(if (primary) 72.dp else 52.dp).likeBeat(icon))
     }
 }

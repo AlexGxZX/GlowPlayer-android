@@ -128,7 +128,7 @@ private fun MissingCard(m: MissingTrack, vm: MainViewModel) {
 }
 
 @Composable
-private fun ActionButton(text: String, primary: Boolean = false, modifier: Modifier = Modifier.fillMaxWidth(), onClick: () -> Unit) {
+internal fun ActionButton(text: String, primary: Boolean = false, modifier: Modifier = Modifier.fillMaxWidth(), onClick: () -> Unit) {
     val ui = LocalUi.current
     val t = ui.t
     val shape = if (t.square) RoundedCornerShape(0.dp) else RoundedCornerShape(14.dp)

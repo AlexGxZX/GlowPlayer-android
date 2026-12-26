@@ -157,6 +157,19 @@ data class Look(
     val tourDone: Boolean = false,
     /** Какие новинки уже видел; null — ещё не решили (первый запуск 2.5). */
     val newSeen: Set<String>? = null,
+    /** Glow X, песня в руках: каждый жест обложки можно выключить (общий выключатель — coverGestures). */
+    val handDisc: Boolean = true,
+    val handThrow: Boolean = true,
+    val handStretch: Boolean = true,
+    val handLoop: Boolean = true,
+    /** Удержал песню в списке — её можно бросить. */
+    val listThrow: Boolean = true,
+    /** Slowed и nightcore меняют темп, а голос остаётся прежним. */
+    val keepVoice: Boolean = true,
+    /** Щелчки громкости, перемотка цепляется за припев, лайк бьётся. */
+    val liveButtons: Boolean = true,
+    /** Сколько секунд песни в одном обороте диска. */
+    val discTurn: Int = 8,
 ) {
     val visibleBlocks: List<PlayerBlock>
         get() = blocks.filterNot { it.startsWith("-") }.mapNotNull { runCatching { PlayerBlock.valueOf(it) }.getOrNull() }
@@ -182,6 +195,8 @@ data class Look(
         put("gc", glassCard); put("fbg", flowBackground); put("mos", moreSources); put("lso", JSONArray(lyricsOff.toList())); put("lsa", lyricsAuto)
         put("ym", ymOn); put("ymq", ymQuality); put("pxy", proxy)
         put("tmx", tempoMix); put("hlp", helpMarks); put("nwd", newDots); put("tour", tourDone); newSeen?.let { put("nws", JSONArray(it.toList())) }
+        put("hdc", handDisc); put("htr", handThrow); put("hst", handStretch); put("hlo", handLoop); put("ltr", listThrow)
+        put("kvo", keepVoice); put("lbt", liveButtons); put("dtn", discTurn)
         put("pp", JSONArray().apply { presets.forEach { put(it.toJson()) } })
     }.toString()
 
@@ -269,6 +284,14 @@ data class Look(
                     newDots = o.optBoolean("nwd", true),
                     tourDone = o.optBoolean("tour"),
                     newSeen = o.optJSONArray("nws")?.let { a -> (0 until a.length()).map { a.optString(it) }.toSet() },
+                    handDisc = o.optBoolean("hdc", true),
+                    handThrow = o.optBoolean("htr", true),
+                    handStretch = o.optBoolean("hst", true),
+                    handLoop = o.optBoolean("hlo", true),
+                    listThrow = o.optBoolean("ltr", true),
+                    keepVoice = o.optBoolean("kvo", true),
+                    liveButtons = o.optBoolean("lbt", true),
+                    discTurn = o.optInt("dtn", d.discTurn).coerceIn(2, 30),
                     presets = o.optJSONArray("pp")?.let { a -> (0 until a.length()).mapNotNull { i -> PlayerPreset.fromJson(a.optJSONObject(i)) } } ?: emptyList(),
                 )
             }.getOrDefault(Look())

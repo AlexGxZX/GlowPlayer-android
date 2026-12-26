@@ -4,7 +4,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -130,12 +129,12 @@ private fun PK.Cover(modifier: Modifier, shape: Shape = RectangleShape) {
         if (scene != SceneKind.NONE) {
             SceneCover(
                 scene, track, bitmap, ui.palette.visual, ui.accent, player.isPlaying, ui.animations,
-                moved.swipeTracks(vm::next, vm::previous).coverGestures(liked, { track?.let(vm::toggleFavorite) }, onQueue),
+                moved.coverHand(vm, track, liked, onQueue),
             )
         } else {
             CoverArt(
                 track,
-                moved.swipeTracks(vm::next, vm::previous).coverGestures(liked, { track?.let(vm::toggleFavorite) }, onQueue),
+                moved.coverHand(vm, track, liked, onQueue),
                 shape,
                 bitmap = bitmap,
                 size = 768,
@@ -165,7 +164,7 @@ private fun Ico(icon: ImageVector, desc: String, tint: Color, size: Dp = 26.dp, 
         Modifier.size(box).tourSpot(spotOf(desc)).pressable(bounded = false, onLongClick = { hint = true }, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, contentDescription = desc, tint = tint, modifier = Modifier.size(size))
+        Icon(icon, contentDescription = desc, tint = tint, modifier = Modifier.size(size).likeBeat(icon))
         HintBubble(desc, hint) { hint = false }
     }
 }
@@ -247,7 +246,7 @@ private fun PK.Bar(played: Color, rest: Color, height: Dp = 3.dp, round: Boolean
             .fillMaxWidth()
             .height(24.dp)
             .pointerInput(Unit) { detectTapGestures { vm.seekTo((it.x / size.width).coerceIn(0f, 1f)) } }
-            .pointerInput(Unit) { detectHorizontalDragGestures { c, _ -> vm.seekTo((c.position.x / size.width).coerceIn(0f, 1f)) } },
+            .pointerInput(Unit) { dragSeek { vm.seekTo(it) } },
     ) {
         val h = height.toPx()
         val y = size.height / 2
@@ -478,7 +477,7 @@ private fun ModularPlayer(k: PK) = with(k) {
                 Text("из " + formatTime(pos.durationMs), color = t.muted, fontSize = 11.sp)
             }
             Tile(Modifier.weight(1f).fillMaxHeight(), onClick = { track?.let(vm::toggleFavorite) }) {
-                Icon(if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, "В избранное", tint = if (liked) ui.accentText else t.muted, modifier = Modifier.size(24.dp))
+                Icon(if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, "В избранное", tint = if (liked) ui.accentText else t.muted, modifier = Modifier.size(24.dp).likeBeat(if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder))
             }
             Tile(Modifier.weight(1f).fillMaxHeight(), onClick = vm::toggleShuffle) {
                 Icon(Icons.Rounded.Shuffle, "Перемешать", tint = if (player.shuffle) ui.accentText else t.muted, modifier = Modifier.size(22.dp))

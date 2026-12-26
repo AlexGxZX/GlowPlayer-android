@@ -26,6 +26,8 @@ class HandMixer(private val tape: HandTape, private val outRate: Int) {
     @Volatile var drive = Drive.RUN
         private set
     @Volatile var speed = 1.0
+    /** Менять только темп: голос остаётся прежним, а не едет вверх или вниз вместе со скоростью. */
+    @Volatile var keepVoice = false
     @Volatile private var target = 0.0
     @Volatile private var targetSpeed = 0.0
     /** Растёт с каждым движением пальца: по нему звук понимает, что данные свежие. */
@@ -95,12 +97,18 @@ class HandMixer(private val tape: HandTape, private val outRate: Int) {
     private var here = 0f
     private var l = 0f
     private var r = 0f
+    /** Темп без высоты: откуда читаем сейчас, что доигрываем из прошлого куска и сколько осталось до нового (кадры вывода). */
+    private var grain = Double.NaN
+    private var tail = 0.0
+    private var fadeLeft = 0
+    private var grainLeft = 0
+    private val overlap = max(64, outRate / 90)
 
     /** Заполнить [frames] кадров стерео. */
     fun render(out: ShortArray, frames: Int) {
         val dt = 1.0 / outRate
         val rate = tape.rate
-        jump.let { if (!it.isNaN()) { pos = it; tgt = it; vel = speed; played = it; jump = Double.NaN } }
+        jump.let { if (!it.isNaN()) { pos = it; tgt = it; vel = speed; played = it; jump = Double.NaN; grain = Double.NaN } }
         val end = if (tape.length > 0 && rate > 0) tape.length.toDouble() / rate else Double.MAX_VALUE
         var missed = false
         for (i in 0 until frames) {
@@ -127,10 +135,17 @@ class HandMixer(private val tape: HandTape, private val outRate: Int) {
             pos += vel * dt
             if (pos < 0.0) { pos = 0.0; if (vel < 0) vel = 0.0 } else if (pos > end) { pos = end; if (vel > 0) vel = 0.0 }
             val lp = loop
+            val voice = keepVoice && drive == Drive.RUN && lp == null
+            if (!voice && !grain.isNaN()) {
+                // Дальше звук снова идёт как у пластинки — с того места, которое сейчас слышно.
+                pos = grain
+                tgt = grain
+                grain = Double.NaN
+            }
             if (lp != null && pos >= lp.to) pos = lp.from + (pos - lp.from) % (lp.to - lp.from)
 
             level += (gain - level).coerceIn(-gainStep, gainStep)
-            val ok = rate > 0 && sample(pos * rate, vel)
+            val ok = rate > 0 && if (voice) stretched(rate, dt) else sample(pos * rate, vel)
             if (!ok && level > 0f) missed = true
             here += ((if (ok) 1f else 0f) - here).coerceIn(-0.005f, 0.005f)
             var a = l
@@ -150,8 +165,97 @@ class HandMixer(private val tape: HandTape, private val outRate: Int) {
             out[i * 2 + 1] = clip(b * g)
         }
         if (missed) gaps++
-        played = pos
+        played = if (grain.isNaN()) pos else grain
         velocity = vel
+    }
+
+    /**
+     * Темп без высоты (WSOLA): песня нарезана кусками по 25–90 мс, каждый звучит с обычной скоростью, а начала кусков
+     * едут быстрее или медленнее. Новый кусок сдвигаем туда, где волна совпадает с прежней, — стык не слышен.
+     */
+    private fun stretched(rate: Int, dt: Double): Boolean {
+        if (grain.isNaN()) {
+            grain = pos
+            fadeLeft = 0
+            grainLeft = grainFrames()
+        } else {
+            grain += dt
+            tail += dt
+            if (--grainLeft <= 0) {
+                tail = grain
+                grain = match(tail, pos, rate)
+                fadeLeft = overlap
+                grainLeft = grainFrames()
+            }
+        }
+        val step = max(1.0, rate.toDouble() / outRate)
+        if (!read(grain * rate, step)) return false
+        if (fadeLeft > 0) {
+            val k = 1f - fadeLeft-- / overlap.toFloat()
+            val a = l
+            val b = r
+            if (read(tail * rate, step)) {
+                l = l * (1f - k) + a * k
+                r = r * (1f - k) + b * k
+            } else {
+                l = a
+                r = b
+            }
+        }
+        return true
+    }
+
+    /** Чем дальше скорость от обычной, тем короче куски: за один стык пропускаем или повторяем не больше [SKIP] секунд. */
+    private fun grainFrames(): Int = (outRate * (SKIP / max(0.01, abs(vel - 1.0))).coerceIn(0.025, 0.09)).toInt()
+
+    /** Место рядом с [want], где песня продолжает то, что звучит у [from]. Сначала грубо, потом точно. */
+    private fun match(from: Double, want: Double, rate: Int): Double {
+        // Почти обычная скорость: продолжение и есть лучшее место.
+        if (abs(want - from) < 0.012 && abs(vel - 1.0) < 0.01) return from
+        val base = (from * rate).toLong()
+        val at = (want * rate).toLong()
+        val len = (rate * 0.020).toInt()
+        val reach = (rate * 0.011).toInt()
+        var best = 0
+        var top = -2f
+        var k = -reach
+        while (k <= reach) {
+            val s = alike(base, at + k, len, 8)
+            if (s > top) { top = s; best = k }
+            k += 6
+        }
+        val mid = best
+        for (j in mid - 5..mid + 5) {
+            val s = alike(base, at + j, len, 3)
+            if (s > top) { top = s; best = j }
+        }
+        // Доля кадра остаётся прежней, иначе на каждом стыке терялись бы верхние частоты.
+        return max(0.0, (at + best + (from * rate - base)) / rate)
+    }
+
+    /** Насколько похожи два места песни, −1…1. */
+    private fun alike(a: Long, b: Long, len: Int, step: Int): Float {
+        var ab = 0f
+        var aa = 1f
+        var bb = 1f
+        var i = 0
+        while (i < len) {
+            val x = mono(a + i)
+            val y = mono(b + i)
+            ab += x * y
+            aa += x * x
+            bb += y * y
+            i += step
+        }
+        return ab / kotlin.math.sqrt(aa * bb)
+    }
+
+    private fun mono(f: Long): Float {
+        if (f < 0) return 0f
+        val size = tape.partFrames
+        val d = tape.part((f / size).toInt()) ?: return 0f
+        val j = (f % size).toInt() * 2
+        return (d[j] + d[j + 1]) / 65536f
     }
 
     private fun curve(x: Float): Float = if (x <= 0f) 0f else if (x >= 1f) 1f else (0.5 - 0.5 * cos(PI * x)).toFloat()
@@ -160,13 +264,13 @@ class HandMixer(private val tape: HandTape, private val outRate: Int) {
     /** Звук в дробном кадре [f] → [l], [r]. false — кусок ещё не распакован. */
     private fun sample(f: Double, v: Double): Boolean {
         val step = abs(v) * tape.rate / outRate
-        if (step <= 1.6) return cubic(f)
-        // Быстро: берём среднее по пути, иначе верхние частоты превратятся в свист.
+        if (step <= WIDE) return read(f, max(1.0, step))
+        // Диск крутят быстро: точность не слышна, важна скорость счёта.
         val n = min(12, ceil(step).toInt())
         var a = 0f
         var b = 0f
         for (k in 0 until n) {
-            if (!cubic(f + (k - (n - 1) / 2.0) * step / n)) return false
+            if (!read(f + (k - (n - 1) / 2.0) * step / n, WIDE)) return false
             a += l
             b += r
         }
@@ -175,37 +279,45 @@ class HandMixer(private val tape: HandTape, private val outRate: Int) {
         return true
     }
 
-    private fun cubic(f: Double): Boolean {
+    /**
+     * Точка между кадрами, посчитанная по [TAPS] соседям с каждой стороны. [step] — во сколько раз звук ужат: всё, что
+     * после ужимания не помещается в частоту вывода, срезаем, иначе шипящие и голос возвращаются хрипом.
+     */
+    private fun read(f: Double, step: Double): Boolean {
         val i = Math.floor(f).toLong()
-        val t = (f - i).toFloat()
         val size = tape.partFrames
+        val half = ceil(TAPS * step).toInt()
         val p = Math.floorDiv(i, size.toLong()).toInt()
+        val mid = tape.part(max(p, 0)) ?: return false
         val at = (i - p.toLong() * size).toInt()
-        if (at in 1 until size - 2) {
-            // Почти всегда все четыре соседа в одном куске.
-            val d = tape.part(p) ?: return false
-            val j = at * 2
-            l = hermite(d[j - 2].toFloat(), d[j].toFloat(), d[j + 2].toFloat(), d[j + 4].toFloat(), t)
-            r = hermite(d[j - 1].toFloat(), d[j + 1].toFloat(), d[j + 3].toFloat(), d[j + 5].toFloat(), t)
-            return true
+        val scale = FINE / step
+        var a = 0f
+        var b = 0f
+        var sum = 0f
+        val whole = p >= 0 && at - half >= 0 && at + half + 1 < size
+        for (k in 1 - half..half) {
+            val x = abs(k - (f - i)) * scale
+            val j = x.toInt()
+            if (j >= TABLE.size - 1) continue
+            val w = TABLE[j] + (TABLE[j + 1] - TABLE[j]) * (x - j).toFloat()
+            sum += w
+            if (whole) {
+                val q = (at + k) * 2
+                a += mid[q] * w
+                b += mid[q + 1] * w
+            } else {
+                val g = i + k
+                if (g < 0) continue
+                val d = tape.part((g / size).toInt()) ?: continue
+                val q = (g % size).toInt() * 2
+                a += d[q] * w
+                b += d[q + 1] * w
+            }
         }
-        val main = tape.part(max(p, 0)) ?: return false
-        fun get(k: Long, c: Int): Float {
-            if (k < 0) return 0f
-            val q = (k / size).toInt()
-            val d = if (q == p) main else tape.part(q) ?: return 0f
-            return d[(k - q.toLong() * size).toInt() * 2 + c].toFloat()
-        }
-        l = hermite(get(i - 1, 0), get(i, 0), get(i + 1, 0), get(i + 2, 0), t)
-        r = hermite(get(i - 1, 1), get(i, 1), get(i + 1, 1), get(i + 2, 1), t)
+        if (sum == 0f) return false
+        l = a / sum
+        r = b / sum
         return true
-    }
-
-    private fun hermite(a: Float, b: Float, c: Float, d: Float, t: Float): Float {
-        val m = 0.5f * (c - a)
-        val n = 0.5f * (d - b)
-        val e = b - c
-        return ((2f * e + m + n) * t - 3f * e - 2f * m - n) * t * t + m * t + b
     }
 
     companion object {
@@ -217,6 +329,21 @@ class HandMixer(private val tape: HandTape, private val outRate: Int) {
         /** Сколько секунд ведём палец без новых сообщений. */
         private const val HOLD = 0.03
         private const val SEAM = 0.006
+        private const val SKIP = 0.018
+        /** Соседей с каждой стороны при обычной скорости. */
+        private const val TAPS = 12
+        /** До этого ужимания считаем точно. */
+        private const val WIDE = 2.0
+        private const val FINE = 256
+        /** Половина окна sin(x)/x с плавными краями. */
+        private val TABLE = FloatArray(TAPS * FINE + 2) { i ->
+            val x = i / FINE.toDouble()
+            val s = if (i == 0) 1.0 else kotlin.math.sin(PI * x * CUT) / (PI * x * CUT)
+            val w = if (x >= TAPS) 0.0 else 0.42 + 0.5 * cos(PI * x / TAPS) + 0.08 * cos(2 * PI * x / TAPS)
+            (s * w).toFloat()
+        }
+        /** Чуть ниже края, чтобы срез успел закончиться. */
+        private const val CUT = 0.92
         const val MIN_LOOP = 0.05
     }
 }

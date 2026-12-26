@@ -209,6 +209,7 @@ fun OrganicProgress(progress: Float, onSeek: (Float) -> Unit, color: Color, rest
             .height(30.dp)
             .pointerInput(Unit) { detectTapGestures { o -> seek((o.x / size.width).coerceIn(0f, 1f)) } }
             .pointerInput(Unit) {
+                val snap = ChorusSnap()
                 detectHorizontalDragGestures(
                     onDragStart = { o -> drag = (o.x / size.width).coerceIn(0f, 1f) },
                     onDragEnd = {
@@ -218,7 +219,7 @@ fun OrganicProgress(progress: Float, onSeek: (Float) -> Unit, color: Color, rest
                     onDragCancel = { drag = null },
                 ) { change, _ ->
                     change.consume()
-                    drag = (change.position.x / size.width).coerceIn(0f, 1f)
+                    drag = snap.at((change.position.x / size.width).coerceIn(0f, 1f), size.width, density)
                 }
             }
     ) {

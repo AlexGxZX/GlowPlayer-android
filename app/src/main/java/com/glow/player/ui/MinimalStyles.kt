@@ -2,7 +2,6 @@ package com.glow.player.ui
 
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -229,7 +228,7 @@ fun DotSeekBar(progress: Float, onSeek: (Float) -> Unit, played: Color, rest: Co
             .height(22.dp)
             .pointerInput(Unit) { detectTapGestures { onSeek((it.x / size.width).coerceIn(0f, 1f)) } }
             .pointerInput(Unit) {
-                detectHorizontalDragGestures { change, _ -> onSeek((change.position.x / size.width).coerceIn(0f, 1f)) }
+                dragSeek { onSeek(it) }
             },
     ) {
         val n = 40
@@ -251,7 +250,7 @@ fun HairlineSeekBar(progress: Float, onSeek: (Float) -> Unit, played: Color, res
             .height(22.dp)
             .pointerInput(Unit) { detectTapGestures { onSeek((it.x / size.width).coerceIn(0f, 1f)) } }
             .pointerInput(Unit) {
-                detectHorizontalDragGestures { change, _ -> onSeek((change.position.x / size.width).coerceIn(0f, 1f)) }
+                dragSeek { onSeek(it) }
             },
     ) {
         val y = size.height / 2

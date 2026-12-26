@@ -74,6 +74,12 @@ class MainActivity : ComponentActivity() {
             .onFailure { com.glow.player.data.Diag.log("видео", "PiP: ${it.message}") }
     }
 
+    /** Glow X: щелчки на делениях громкости. Саму громкость меняет система, как и раньше. */
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        com.glow.player.ui.LiveButtons.volumeKey(this, event)
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handle(intent)

@@ -84,6 +84,11 @@ object AbLoop {
         return _state.value
     }
 
+    /** Готовый отрезок: сохранённый момент. */
+    fun set(a: Long, b: Long) {
+        _state.value = if (b - a >= MIN_MS) State(a, b) else State()
+    }
+
     fun clear() {
         _state.value = State()
     }

@@ -311,10 +311,44 @@ fun ExtraSettings(settings: AppSettings, onChange: ((AppSettings) -> AppSettings
         }
 
     }
-    if (showSection("Glow X: проба")) {
-        SectionLabel("Glow X: проба")
+    if (showSection("Песня в руках")) {
+        SectionLabel("Песня в руках")
+        val look = settings.look
+        fun set(f: (com.glow.player.data.Look) -> com.glow.player.data.Look) = onChange { it.copy(look = f(it.look)) }
         Card {
-            LinkRow("Проба рук", "Пластинка под пальцем: крути, сжимай, держи петлю. И замеры, успевает ли звук", a.onHandLab)
+            SwitchRow("Жесты на обложке", "Общий выключатель. Двойное нажатие — в избранное, свайп вверх под обложкой — очередь", settings.coverGestures) { on ->
+                onChange { it.copy(coverGestures = on) }
+            }
+            if (settings.coverGestures) {
+                Divider()
+                SwitchRow("Диск", "По кругу у края обложки — перемотка со звуком, резкий рывок — к припеву", look.handDisc) { on -> set { it.copy(handDisc = on) } }
+                if (look.handDisc) Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp)) {
+                    Text("Один круг", color = LocalUi.current.t.muted, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
+                    ChoiceChips(listOf(4, 8, 16), look.discTurn, { "$it с" }) { v -> set { it.copy(discTurn = v) } }
+                }
+                Divider()
+                SwitchRow("Бросок обложки", "Вверх — ещё раз следующей, вниз — в плейлист. Без него вверх — очередь", look.handThrow) { on -> set { it.copy(handThrow = on) } }
+                Divider()
+                SwitchRow("Два пальца: slowed и nightcore", "Развёл — медленнее, свёл — быстрее, отпустил — как было", look.handStretch) { on -> set { it.copy(handStretch = on) } }
+                if (look.handStretch) {
+                    Divider()
+                    SwitchRow("Сохранять голос", "Меняется только темп. Выключи, чтобы голос становился ниже и выше, как в настоящих slowed и nightcore", look.keepVoice) { on ->
+                        set { it.copy(keepVoice = on) }
+                    }
+                }
+                Divider()
+                SwitchRow("Петля", "Удержи обложку — кусок повторяется в такт, веди вбок — длиннее или короче", look.handLoop) { on -> set { it.copy(handLoop = on) } }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Card {
+            SwitchRow("Бросок в списках", "Удержи песню и брось: вверх — в очередь, вниз — в плейлист, вбок — следующей. Отпустил на месте — меню", look.listThrow) { on ->
+                set { it.copy(listThrow = on) }
+            }
+            Divider()
+            SwitchRow("Живые кнопки", "Громкость щёлкает, перемотка цепляется за припев, лайк бьётся как сердце", look.liveButtons) { on -> set { it.copy(liveButtons = on) } }
+            Divider()
+            LinkRow("Проба рук", "Пластинка для проверки жестов и замеры, успевает ли звук", a.onHandLab)
         }
 
     }
@@ -330,10 +364,6 @@ fun ExtraSettings(settings: AppSettings, onChange: ((AppSettings) -> AppSettings
                 "Пункты в меню «Ещё» у трека. Glow выходит в сеть только по твоему нажатию",
                 settings.onlineFeatures,
             ) { on -> onChange { it.copy(onlineFeatures = on) } }
-            Divider()
-            SwitchRow("Жесты на обложке", "Двойной тап — в избранное, свайп вверх — очередь", settings.coverGestures) { on ->
-                onChange { it.copy(coverGestures = on) }
-            }
             Divider()
             SwitchRow("Две панели на широком экране", "Планшет или телефон боком: медиатека слева, плеер справа", settings.twoPane) { on ->
                 onChange { it.copy(twoPane = on) }
